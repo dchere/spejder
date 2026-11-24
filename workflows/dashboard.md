@@ -11,6 +11,8 @@ Dashboard extraction module for GUI workflows. Owns missing-skill materializatio
 
 **Outcome record (Skills/Companies Action column header centering):** owned in `managers/dashboard_manager.md` — Action-only delta: center Action header (`.skills-action` / `.companies-action` or equivalent) and Action body cells so title and icon buttons share one center line; name/stats unchanged; do not reopen locked checkbox centering / sort-indicator fix; additive CSS only; presentation-only.
 
+**Outcome record (Skills/Companies stable Added column width):** owned in `managers/dashboard_manager.md` / [ADR-0001](../docs/adr/0001-stable-added-column-width.md) — Added single-line content-sized for `YYYY-MM-DD` / em dash (`width: 1%` + `nowrap`; Skills 7th, Companies 6th); Skill/Company absorb leftover; sticky thead / scroll panes / checkbox + Action centering / Added header text + sort preserved; presentation-only.
+
 **Outcome record (Company Avoid flag):** owned in `workflows/company_catalog.md` — Avoid between Promote and Action; Yes/No/Cancel bulk-viewed dialog; early viewed only (no soft-hide / no Avoid score penalty / no parallel Avoid skip).
 
 **Submodules:**

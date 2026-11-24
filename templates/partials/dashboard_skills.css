@@ -22,7 +22,7 @@
             }
             .skills-table { width: 100%; border-collapse: separate; border-spacing: 0; min-width: 900px; }
             .skills-table th, .skills-table td { border-bottom: 1px solid #eee; text-align: left; padding: 8px; font-size: 13px; }
-            /* Checkbox cols (select…Pass): content-sized; Skill (6th) absorbs leftover. */
+            /* Checkbox cols (select…Pass): content-sized; Skill (6th) absorbs leftover; Added (7th) shrink-wraps separately. */
             .skills-table th:nth-child(-n+4),
             .skills-table td:nth-child(-n+4) {
                 width: 1%;
@@ -45,6 +45,12 @@
             }
             .skills-table th:nth-child(6),
             .skills-table td:nth-child(6) { width: 100%; }
+            /* Added (7th): same shrink family as checkbox cols; sized for YYYY-MM-DD / em dash. */
+            .skills-table th:nth-child(7),
+            .skills-table td:nth-child(7) {
+                width: 1%;
+                white-space: nowrap;
+            }
             .skills-table th {
                 background: #fafafa;
                 font-weight: 700;

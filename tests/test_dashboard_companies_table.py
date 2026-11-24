@@ -542,6 +542,232 @@ class DashboardCompaniesTableTest(unittest.TestCase):
         self.assertIn("text-align: center", action_body)
         self.assertIn("white-space: nowrap", action_body)
 
+    def _companies_added_column_shrink_body(self, css: str) -> str:
+        # Added is 6th (after select…Avoid, Action, Company); same shrink family as checkbox cols.
+        added_sel = (
+            r"\.companies-table th:nth-child\(6\),\s*"
+            r"\.companies-table td:nth-child\(6\)"
+        )
+        self.assertRegex(
+            css,
+            re.compile(added_sel + r"\s*\{", re.MULTILINE),
+            msg="Companies Added column needs shrink-wrap CSS (nth-child(6))",
+        )
+        return _css_rule_body(css, added_sel)
+
+    def test_adr0001_s2_success_added_column_content_sized(self):
+        """ADR-0001 S2 Success: Added single-line content-sized; Company absorbs leftover."""
+        css = _read_template("partials/dashboard_companies.css")
+        added_body = self._companies_added_column_shrink_body(css)
+        self.assertIn("width: 1%", added_body)
+        self.assertIn("white-space: nowrap", added_body)
+        self.assertNotIn("width: 100%", added_body)
+        name_body = _css_rule_body(
+            css,
+            r"\.companies-table th:nth-child\(5\),\s*"
+            r"\.companies-table td:nth-child\(5\)",
+        )
+        self.assertIn("width: 100%", name_body)
+        table = _render_companies_table_html(
+            [
+                {
+                    "id": 1,
+                    "display_name": "Dated Co",
+                    "created_at": "2024-06-15T12:00:00+00:00",
+                    "job_count": 1,
+                    "not_viewed_count": 0,
+                    "relevant_count": 0,
+                    "not_relevant_count": 0,
+                    "applied_count": 0,
+                    "interview_count": 0,
+                    "stopped_count": 0,
+                    "alias_count": 0,
+                },
+                {
+                    "id": 2,
+                    "display_name": "Empty Added Co",
+                    "created_at": "",
+                    "job_count": 0,
+                    "not_viewed_count": 0,
+                    "relevant_count": 0,
+                    "not_relevant_count": 0,
+                    "applied_count": 0,
+                    "interview_count": 0,
+                    "stopped_count": 0,
+                    "alias_count": 0,
+                },
+            ]
+        )
+        self.assertIn(">2024-06-15<", table)
+        self.assertIn(">—</td>", table)
+        self.assertIn(">Added<", table)
+
+    def test_adr0001_s2_failure_added_single_line_when_squeezed(self):
+        """ADR-0001 S2 Failure that matters: Added stays single-line; does not claim leftover."""
+        css = _read_template("partials/dashboard_companies.css")
+        added_body = self._companies_added_column_shrink_body(css)
+        self.assertIn("width: 1%", added_body)
+        self.assertIn("white-space: nowrap", added_body)
+        self.assertNotIn("width: 100%", added_body)
+        table = _render_companies_table_html(
+            [
+                {
+                    "id": 3,
+                    "display_name": "Dated Co",
+                    "created_at": "2024-01-01T00:00:00+00:00",
+                    "job_count": 1,
+                    "not_viewed_count": 0,
+                    "relevant_count": 0,
+                    "not_relevant_count": 0,
+                    "applied_count": 0,
+                    "interview_count": 0,
+                    "stopped_count": 0,
+                    "alias_count": 0,
+                },
+                {
+                    "id": 4,
+                    "display_name": "Empty Added Co",
+                    "created_at": None,
+                    "job_count": 0,
+                    "not_viewed_count": 0,
+                    "relevant_count": 0,
+                    "not_relevant_count": 0,
+                    "applied_count": 0,
+                    "interview_count": 0,
+                    "stopped_count": 0,
+                    "alias_count": 0,
+                },
+            ]
+        )
+        self.assertIn(">Added<", table)
+        self.assertIn(">2024-01-01<", table)
+        self.assertIn(">—</td>", table)
+
+    def test_adr0001_s3_success_leftover_and_chrome_contracts(self):
+        """ADR-0001 S3 Success: Added single-line; Company leftover; sticky/scroll/center/sort hold."""
+        css = _read_template("partials/dashboard_companies.css")
+        added_body = self._companies_added_column_shrink_body(css)
+        self.assertIn("width: 1%", added_body)
+        self.assertIn("white-space: nowrap", added_body)
+        name_body = _css_rule_body(
+            css,
+            r"\.companies-table th:nth-child\(5\),\s*"
+            r"\.companies-table td:nth-child\(5\)",
+        )
+        self.assertIn("width: 100%", name_body)
+        shrink_body = _css_rule_body(
+            css,
+            r"\.companies-table th:nth-child\(-n\+3\),\s*"
+            r"\.companies-table td:nth-child\(-n\+3\)",
+        )
+        self.assertIn("text-align: center", shrink_body)
+        action_body = _css_rule_body(
+            css,
+            r"\.companies-table th\.companies-action,\s*"
+            r"\.companies-table td\.companies-action",
+        )
+        self.assertIn("text-align: center", action_body)
+        th_css_idx = self.html.index(".companies-table th {")
+        self.assertIn("position: sticky", self.html[th_css_idx : th_css_idx + 200])
+        self.assertIn('class="companies-table-scroll"', self.html)
+        scroll_css_idx = self.html.index(".companies-table-scroll")
+        self.assertIn("overflow: auto", self.html[scroll_css_idx : scroll_css_idx + 200])
+        table = _render_companies_table_html(
+            [
+                {
+                    "id": 5,
+                    "display_name": "Acme",
+                    "created_at": "2024-06-15T12:00:00+00:00",
+                    "job_count": 1,
+                    "not_viewed_count": 0,
+                    "relevant_count": 0,
+                    "not_relevant_count": 0,
+                    "applied_count": 0,
+                    "interview_count": 0,
+                    "stopped_count": 0,
+                    "alias_count": 0,
+                },
+                {
+                    "id": 6,
+                    "display_name": "No Date Co",
+                    "created_at": "",
+                    "job_count": 0,
+                    "not_viewed_count": 0,
+                    "relevant_count": 0,
+                    "not_relevant_count": 0,
+                    "applied_count": 0,
+                    "interview_count": 0,
+                    "stopped_count": 0,
+                    "alias_count": 0,
+                },
+            ]
+        )
+        self.assertRegex(
+            table,
+            r">Added<span class=\"companies-sort-indicator\"",
+        )
+        self.assertIn('data-sort-key="added_at"', table)
+        self.assertIn(">2024-06-15<", table)
+        self.assertIn(">—</td>", table)
+
+    def test_adr0001_s3_failure_chrome_holds_when_squeezed(self):
+        """ADR-0001 S3 Failure that matters: Added single-line; sticky/scroll/center/sort hold."""
+        css = _read_template("partials/dashboard_companies.css")
+        added_body = self._companies_added_column_shrink_body(css)
+        self.assertIn("width: 1%", added_body)
+        self.assertIn("white-space: nowrap", added_body)
+        shrink_body = _css_rule_body(
+            css,
+            r"\.companies-table th:nth-child\(-n\+3\),\s*"
+            r"\.companies-table td:nth-child\(-n\+3\)",
+        )
+        self.assertIn("text-align: center", shrink_body)
+        action_body = _css_rule_body(
+            css,
+            r"\.companies-table th\.companies-action,\s*"
+            r"\.companies-table td\.companies-action",
+        )
+        self.assertIn("text-align: center", action_body)
+        th_css_idx = self.html.index(".companies-table th {")
+        self.assertIn("position: sticky", self.html[th_css_idx : th_css_idx + 200])
+        self.assertIn('class="companies-table-scroll"', self.html)
+        scroll_css_idx = self.html.index(".companies-table-scroll")
+        self.assertIn("overflow: auto", self.html[scroll_css_idx : scroll_css_idx + 200])
+        table = _render_companies_table_html(
+            [
+                {
+                    "id": 7,
+                    "display_name": "Acme",
+                    "created_at": "2024-03-01T00:00:00+00:00",
+                    "job_count": 1,
+                    "not_viewed_count": 0,
+                    "relevant_count": 0,
+                    "not_relevant_count": 0,
+                    "applied_count": 0,
+                    "interview_count": 0,
+                    "stopped_count": 0,
+                    "alias_count": 0,
+                },
+                {
+                    "id": 8,
+                    "display_name": "No Date Co",
+                    "created_at": None,
+                    "job_count": 0,
+                    "not_viewed_count": 0,
+                    "relevant_count": 0,
+                    "not_relevant_count": 0,
+                    "applied_count": 0,
+                    "interview_count": 0,
+                    "stopped_count": 0,
+                    "alias_count": 0,
+                },
+            ]
+        )
+        self.assertIn(">Added<", table)
+        self.assertIn('data-sort-key="added_at"', table)
+        self.assertIn(">2024-03-01<", table)
+        self.assertIn(">—</td>", table)
+
     def test_template_includes_companies_partials(self):
         source = _read_template("dashboard.html")
         self.assertIn('{% include "partials/dashboard_companies.css" %}', source)
