@@ -1,7 +1,9 @@
 # spejder.workflows.user_portrait
 
+Accepted scenarios: [ADR-0003](../docs/adr/0003-external-ai-bootstrap-portrait-and-voice.md) (Portrait / Reflection / per-language voice bootstrap; Update vs Generate); [ADR-0004](../docs/adr/0004-portrait-panel-page-title-and-hidden-until-mode.md) (Portrait panel report heading and not-visible-until-Portrait-mode chrome). Companion seam: `spejder.workflows.bootstrap_blocks`.
+
 **Purpose:**
-Build, regenerate, and persist a user professional portrait from CV text, profile skills, applied jobs, cover letters, and stopped-interview feedback. Used for cover-letter context (future) and manual review in the dashboard Portrait panel (toolbar icon).
+Build, regenerate, and persist a user professional portrait from CV text, profile skills, applied jobs, cover letters, and stopped-interview feedback. Used for cover-letter context (future) and manual review in the dashboard Portrait panel (toolbar icon). ADR-0003 extends that panel into a flat stack of Portrait, Reflection, and voice cards with per-block Update / Generate / Save / Copy.
 
 **API:**
 - `portrait_file_path(profile)` / `cv_file_path(profile)` — resolved paths via `resolve_user_path`
@@ -18,14 +20,15 @@ Build, regenerate, and persist a user professional portrait from CV text, profil
 - CV input: `./CV` (`AppConfig.default_cv_path`) via `load_cv_text`
 
 **GUI:**
-- Portrait panel in `templates/dashboard.html` (opened via toolbar icon `#btn-portrait`, not the mode tab row)
+- Portrait panel in `templates/dashboard.html` (opened via toolbar icon `#btn-portrait`, not the mode tab row): flat card stack for Portrait, Reflection, and voice languages (ADR-0003); main dashboard page heading stays the report heading (not a block label); panel starts and stays not visible until Portrait mode (ADR-0004)
 - Unsaved draft or manual edits trigger a confirm when leaving the Portrait panel and a `beforeunload` prompt on page close/reload
-- `GET /api/portrait` — committed text
-- `POST /api/portrait/generate` — sync LLM; returns `{ draft, committed, diff_html }` (does not write file)
-- `POST /api/portrait/save` — writes committed portrait (no dashboard rebuild)
+- `GET /api/portrait` — committed who-I-am text (legacy)
+- `GET /api/portrait/block?block_id=` — committed text for any bootstrap block
+- `POST /api/portrait/update` / `/api/portrait/generate` — `{ block_id }`; sync LLM; returns `{ draft, committed, diff_html }` (does not write file); per-block busy → 409
+- `POST /api/portrait/save` — `{ block_id, text, accept? }`; writes that block (accept bumps last-generated day)
 
 **Context:**
-Regeneration instructs the LLM to preserve accurate prior wording. Draft is client-side until Save. Dashboard embeds committed text on rebuild (textarea-safe embed); panel refresh uses GET when the server is running. `POST /api/portrait/generate` is synchronous and blocks the request worker until the LLM returns; concurrent requests receive 409.
+Update preserves prior wording with a day window; Generate uses the full corpus from scratch. Draft is client-side until Save/accept. Dashboard embeds committed block texts on rebuild (textarea-safe embed). Concurrent Update/Generate on the same block is refused (409).
 
 **Dependencies:**
 - `spejder.config`, `spejder.core`, `spejder.db`, `spejder.llm`, `spejder.parsers.cv_parser`

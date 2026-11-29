@@ -154,3 +154,21 @@ def set_job_cover_letter(db_path: str, job_id: int, text: str) -> bool:
     finally:
         conn.close()
 
+
+def update_job_cover_letter_text(db_path: str, job_id: int, text: str) -> bool:
+    """Persist cover-letter edits and bump job updated_at (editable after first save)."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return False
+    conn = _connect(db_path)
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "UPDATE jobs SET cover_letter=?, cover_letter_requested=1, updated_at=? WHERE id=?",
+            (cleaned, datetime.now(timezone.utc).isoformat(), int(job_id)),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+

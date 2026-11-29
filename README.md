@@ -33,7 +33,7 @@ Posts about Spejder:
 
 - Parse `.eml` job emails into SQLite with URL-based deduplication (optional [IT-DAY portal](https://www.itday.dk/job-portal) sync).
 - Score relevance from profile keywords and skills; optional local GGUF model for summaries/descriptions (`llama-cpp-python`).
-- Interactive dashboard: Relevant / Not relevant / Applied / Interview / Stopped / Skills / Companies / Edited today, plus Portrait and Profile panels (per-card Hidden soft-hides in place; Show hidden reveals them).
+- Interactive dashboard: Relevant / Not relevant / Applied / Interview / Stopped / Skills / Companies / Edited today, plus Portrait (who-I-am, Reflection, and per-language voice cards with Update / Generate / Save / Copy) and Profile panels (per-card Hidden soft-hides in place; Show hidden reveals them).
 - Skills: extract per job, Sync from CV, Block (teach bad cloud) / Delete / Forgive, Have / Want / Pass; card tags re-filtered on read (whitelist → blocked → bad cloud).
 - Companies catalog: list → open company page; Merge / per-row Rename / multi-select + per-row Delete; catalogued company pages offer Rename / Delete on the tab row (plus Back; merge always runs position dedupe; delete removes membership jobs).
 - Learn keywords and missing-skill suggestions from jobs you label or apply to.

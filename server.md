@@ -22,7 +22,7 @@ Provides an interactive dashboard (web GUI) to review extracted jobs and view th
 | `routers/skills_block_delete.py` | `/api/skill/block\|delete\|forgive\|block-batch\|delete-batch\|forgive-batch` plus `_normalize_skill_batch`, `_run_skill_block`, `_run_skill_delete`, `_run_skill_forgive`, `_delete_skills_from_db`, `_merge_db_deleted` |
 | `routers/companies.py` | `POST /api/company/merge`, `/rename`, `/delete`, `/delete-batch`, `/promote`, `/avoid`; `GET /api/company/promote-status` (catalog ops; promote queues rescore+rebuild; avoid rebuild-only; JSON `{ ok: false, error }` on 400) |
 | `routers/ops.py` | `/api/report/rebuild`, `/api/report/status`, `/api/inbox/sync`, `/api/inbox/sync/status`, `POST /api/shutdown`, `GET /company.html` |
-| `routers/portrait.py` | `/api/portrait`, `/portrait/save`, `/portrait/generate` |
+| `routers/portrait.py` | `/api/portrait`, `/api/portrait/block`, `/api/portrait/save`, `/api/portrait/update`, `/api/portrait/generate` (ADR-0003 per-block Update/Generate/Save — [ADR-0003](docs/adr/0003-external-ai-bootstrap-portrait-and-voice.md)) |
 | `routers/profile.py` | `/api/profile`, `/api/profile/save` |
 
 Pydantic request models live at module level on the router that uses them.
@@ -33,7 +33,7 @@ Pydantic request models live at module level on the router that uses them.
 - `POST /api/interview/stopped` — `{ job_id, stopped }`; requires `applied=1`; clears `on_interview` when enabling
 - `POST /api/interview/feedback` — `{ job_id, feedback }`; requires `applied=1` and `interview_stopped=1`
 - `POST /api/applied/cover-letter/request` — `{ job_id, requested }`; requires `applied=1`; blocked after cover letter saved; queues dashboard rebuild
-- `POST /api/applied/cover-letter` — `{ job_id, text }`; requires `applied=1`, `cover_letter_requested=1`, and no existing cover letter; queues dashboard rebuild (no skill rematerialization)
+- `POST /api/applied/cover-letter` — `{ job_id, text }`; editable after first save via `update_job_cover_letter_text` (bumps `updated_at` for ADR-0003 day windows); queues dashboard rebuild (no skill rematerialization)
 - All interview endpoints queue dashboard rebuild like `/api/applied`
 - `POST /api/viewed` with `viewed=false` and `POST /api/feedback` with `signal=not relevant` clear interview fields in DB (same as unapply)
 - `POST /api/hidden` — `{ job_id, hidden: bool }` → `set_job_hidden` then `queue_dashboard_rebuild` with reason `"job {id} marked hidden"` / `"job {id} unhidden"`. Soft-hide only: flips `hidden` without clearing viewed/applied/interview/cover/`applied_at`/category. Apply/viewed-true still clear `hidden`
@@ -65,7 +65,9 @@ Pydantic request models live at module level on the router that uses them.
 - `GET /api/company/promote-status` — `?job_id=` → `{ ok, job_id, company_id, promote, touched }` (live Promote for Stop dialog; `company_id` null when blank/ephemeral)
 - `GET /company.html` — company-filtered dashboard; `resolve_company` for page title (catalog `display_name` when catalogued); membership via `get_jobs_by_company` (alias or display); computes local-day `since_iso`, loads `get_viewed_today_jobs` for Edited today partition order, loads `get_company_alias_raws` when catalogued, and passes `viewed_today_order`, `company_id=ref.id if ref.catalogued else None`, and `aliases` into `_render_company_dashboard_html` (catalogued pages get tab-row Rename/Delete + optional Aliases H2; ephemeral/uncatalogued hide Rename/Delete and aliases; Back always). Company dashboard has no Companies tab. Stop checkbox (`setInterviewStopped`) when live Promote is on: confirm Stop (Cancel aborts), then Keep/Clear Promote confirm, then `POST /api/interview/stopped`, then `POST /api/company/promote` only on Clear (Keep is a no-op; promote only after stop succeeds; promote failure keeps Stop checked and still runs move/reload).
 - `POST /api/portrait/generate` — sync LLM regeneration; returns `{ ok, draft, committed, diff_html }`; requires `default_model`; 503 without model; 400 without context; 409 when generation already in progress; does not write file
-- `POST /api/portrait/save` — `{ text }`; writes portrait file; no dashboard rebuild
+- `POST /api/portrait/update` — same contract as generate for Update mode (day-window corpus + preserve); 409 when that block is busy
+- `GET /api/portrait/block` — `?block_id=`; returns display text (`display_block_text` — empty voice → sorry placeholder)
+- `POST /api/portrait/save` — `{ text, block_id?, accept? }`; writes block file; `accept=true` bumps last-generated day; returns `update_enabled` / `update_hint` for chrome refresh
 - `GET /api/profile` — `{ ok, values, fields, groups }`; `values` is `runtime_profile.model_dump()`; `fields`/`groups` from `profile_editor` metadata
 - `POST /api/profile/save` — JSON object of AppConfig field→value (partial updates: only keys present are merged into live runtime); rejects non-object body and unknown keys (400); forces retain of readonly fields; validates via `AppConfig`; ordering merge → write `profile_path` → `reload_runtime_profile()`; ValidationError / ValueError / TypeError → 400 with Portrait-style envelope; `OSError` → 500 `{ ok: false, error: "failed to write profile" }`. Does not auto-rescore existing jobs.
 

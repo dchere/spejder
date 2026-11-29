@@ -4,6 +4,7 @@ from typing import Optional
 
 from spejder.core import AppConfig
 from spejder.managers.language_manager.engines import _get_language_checker_detector
+
 from .translation_config import configured_translation_source_languages
 from .utils import (
     _language_checker_letter_count,
@@ -23,7 +24,10 @@ def _top_language_label(
     if _language_checker_letter_count(sample) < _language_checker_min_letters(runtime_profile):
         return "", 0.0
 
-    detector = _get_language_checker_detector(runtime_profile)
+    try:
+        detector = _get_language_checker_detector(runtime_profile)
+    except Exception:
+        return "", 0.0
     if detector is None:
         return "", 0.0
 

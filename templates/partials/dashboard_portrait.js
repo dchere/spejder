@@ -1,98 +1,222 @@
+            function _blockCard(blockId) {
+                return document.querySelector(`#panel-portrait article.portrait-card[data-block="${blockId}"]`);
+            }
+
+            function _blockEditor(blockId) {
+                const card = _blockCard(blockId);
+                return card ? card.querySelector('.block-editor') : null;
+            }
+
+            function _blockStatus(blockId) {
+                const card = _blockCard(blockId);
+                return card ? card.querySelector('.block-status') : null;
+            }
+
+            function _blockDiffWrap(blockId) {
+                const card = _blockCard(blockId);
+                return card ? card.querySelector('.block-diff-wrap') : null;
+            }
+
+            function _blockDiff(blockId) {
+                const card = _blockCard(blockId);
+                return card ? card.querySelector('.block-diff') : null;
+            }
+
+            function _blockIdFromButton(btnEl) {
+                const card = btnEl.closest('article.portrait-card');
+                return card ? (card.getAttribute('data-block') || '') : '';
+            }
+
+            function _blockState(blockId) {
+                if (!bootstrapBlockState[blockId]) {
+                    const editor = _blockEditor(blockId);
+                    bootstrapBlockState[blockId] = {
+                        committed: editor ? editor.value : '',
+                        draftPending: false,
+                    };
+                }
+                return bootstrapBlockState[blockId];
+            }
+
             function portraitHasUnsavedChanges() {
-                if (!portraitEditor) return false;
-                return portraitDraftPending || portraitEditor.value !== portraitCommitted;
+                const editors = document.querySelectorAll('#panel-portrait .block-editor');
+                for (const editor of editors) {
+                    const card = editor.closest('article.portrait-card');
+                    const id = card ? (card.getAttribute('data-block') || '') : '';
+                    const state = _blockState(id);
+                    if (state.draftPending || editor.value !== state.committed) {
+                        return true;
+                    }
+                }
+                return false;
             }
 
             function updatePortraitStatus() {
-                if (!portraitStatus || !portraitEditor) return;
-                if (portraitDraftPending) {
-                    portraitStatus.textContent = 'Review draft — edit if needed, then Save portrait';
-                    return;
+                document.querySelectorAll('#panel-portrait article.portrait-card').forEach((card) => {
+                    const id = card.getAttribute('data-block') || '';
+                    const editor = card.querySelector('.block-editor');
+                    const status = card.querySelector('.block-status');
+                    const saveBtn = card.querySelector('.btn-block-save');
+                    const state = _blockState(id);
+                    if (!editor || !status) return;
+                    if (state.draftPending) {
+                        status.textContent = 'Review draft — edit if needed, then Save';
+                    } else if (editor.value !== state.committed) {
+                        status.textContent = 'Unsaved edits';
+                    } else {
+                        status.textContent = state.committed.trim() ? 'Saved' : '';
+                    }
+                    if (saveBtn) {
+                        const dirty = Boolean(editor.value.trim()) && editor.value !== state.committed;
+                        saveBtn.disabled = !dirty;
+                    }
+                });
+                if (portraitEditor) {
+                    const state = _blockState('portrait');
+                    portraitCommitted = state.committed;
+                    portraitDraftPending = state.draftPending;
                 }
-                if (portraitEditor.value !== portraitCommitted) {
-                    portraitStatus.textContent = 'Unsaved edits';
-                    return;
-                }
-                portraitStatus.textContent = portraitCommitted.trim() ? 'Saved' : '';
             }
 
             async function refreshPortraitFromServer() {
-                if (!portraitEditor || portraitDraftPending) return;
-                try {
-                    const response = await fetch(apiUrl('/api/portrait'), { cache: 'no-store' });
-                    if (!response.ok) return;
-                    const data = await response.json();
-                    if (!data.ok) return;
-                    portraitCommitted = data.text || '';
-                    portraitEditor.value = portraitCommitted;
-                    updatePortraitStatus();
-                } catch (_err) {
-                    // Static file:// report or server unavailable — keep embedded text.
-                }
+                document.querySelectorAll('#panel-portrait article.portrait-card').forEach(async (card) => {
+                    const id = card.getAttribute('data-block') || '';
+                    const editor = card.querySelector('.block-editor');
+                    const state = _blockState(id);
+                    if (!editor || state.draftPending) return;
+                    try {
+                        const response = await fetch(
+                            apiUrl(`/api/portrait/block?block_id=${encodeURIComponent(id)}`),
+                            { cache: 'no-store' }
+                        );
+                        if (!response.ok) {
+                            if (id === 'portrait') {
+                                const legacy = await fetch(apiUrl('/api/portrait'), { cache: 'no-store' });
+                                if (!legacy.ok) return;
+                                const data = await legacy.json();
+                                if (!data.ok) return;
+                                state.committed = data.text || '';
+                                editor.value = state.committed;
+                                updatePortraitStatus();
+                            }
+                            return;
+                        }
+                        const data = await response.json();
+                        if (!data.ok) return;
+                        state.committed = data.text || '';
+                        editor.value = state.committed;
+                        updatePortraitStatus();
+                    } catch (_err) {
+                        // Static file:// report or server unavailable — keep embedded text.
+                    }
+                });
             }
 
-            async function regeneratePortrait(btnEl) {
-                if (!portraitEditor) return;
+            async function _bootstrapBlockAction(btnEl, action) {
+                const blockId = _blockIdFromButton(btnEl);
+                const editor = _blockEditor(blockId);
+                const status = _blockStatus(blockId);
+                const diffWrap = _blockDiffWrap(blockId);
+                const diff = _blockDiff(blockId);
+                if (!editor || !blockId) return;
+                const state = _blockState(blockId);
                 if (
-                    portraitEditor.value !== portraitCommitted
-                    && !portraitDraftPending
+                    action !== 'save'
+                    && editor.value !== state.committed
+                    && !state.draftPending
                     && !window.confirm('Replace unsaved edits with a new generated draft?')
                 ) {
                     return;
                 }
                 btnEl.disabled = true;
-                portraitStatus.textContent = 'Generating…';
+                if (status) status.textContent = action === 'save' ? 'Saving…' : 'Generating…';
                 try {
-                    const response = await fetch(apiUrl('/api/portrait/generate'), {
+                    const response = await fetch(apiUrl(`/api/portrait/${action}`), {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(
+                            action === 'save'
+                                ? {
+                                    block_id: blockId,
+                                    text: editor.value,
+                                    accept: Boolean(state.draftPending),
+                                }
+                                : { block_id: blockId, mode: action }
+                        ),
                     });
                     const data = await response.json();
-                    if (!response.ok || !data.ok) {
-                        throw new Error(data.error || 'Generation failed');
+                    if (response.status === 409) {
+                        throw new Error(data.error || 'busy: update/generate already in progress');
                     }
-                    portraitEditor.value = data.draft || '';
-                    portraitDraftPending = true;
-                    if (portraitDiff && portraitDiffWrap) {
-                        portraitDiff.innerHTML = data.diff_html || '';
-                        portraitDiffWrap.classList.remove('hidden');
+                    if (!response.ok || !data.ok) {
+                        throw new Error(data.error || `${action} failed`);
+                    }
+                    if (action === 'save') {
+                        const accepted = Boolean(state.draftPending);
+                        state.committed = data.text || editor.value;
+                        state.draftPending = false;
+                        if (diffWrap) diffWrap.classList.add('hidden');
+                        if (diff) diff.innerHTML = '';
+                        if (status) status.textContent = 'Saved';
+                        // After Generate/Update accept, enable Update and clear gate hint (S2/S3/S4).
+                        if (accepted || data.update_enabled) {
+                            const card = _blockCard(blockId);
+                            const updateBtn = card ? card.querySelector('.btn-block-update') : null;
+                            const hint = card ? card.querySelector('.portrait-hint') : null;
+                            if (updateBtn) updateBtn.disabled = false;
+                            if (hint) hint.remove();
+                        }
+                    } else {
+                        editor.value = data.draft || '';
+                        state.draftPending = true;
+                        if (diff && diffWrap) {
+                            diff.innerHTML = data.diff_html || '';
+                            diffWrap.classList.remove('hidden');
+                        }
                     }
                     updatePortraitStatus();
                 } catch (err) {
-                    portraitStatus.textContent = '';
-                    alert(`Failed to generate portrait: ${err.message}`);
+                    if (status) status.textContent = '';
+                    alert(`Failed to ${action} ${blockId}: ${err.message}`);
                 } finally {
                     btnEl.disabled = false;
+                    updatePortraitStatus();
                 }
             }
 
-            async function savePortrait(btnEl) {
-                if (!portraitEditor) return;
-                btnEl.disabled = true;
-                portraitStatus.textContent = 'Saving…';
+            function bootstrapBlockUpdate(btnEl) {
+                return _bootstrapBlockAction(btnEl, 'update');
+            }
+
+            function bootstrapBlockGenerate(btnEl) {
+                return _bootstrapBlockAction(btnEl, 'generate');
+            }
+
+            function bootstrapBlockSave(btnEl) {
+                return _bootstrapBlockAction(btnEl, 'save');
+            }
+
+            async function bootstrapBlockCopy(btnEl) {
+                const blockId = _blockIdFromButton(btnEl);
+                const editor = _blockEditor(blockId);
+                if (!editor) return;
                 try {
-                    const response = await fetch(apiUrl('/api/portrait/save'), {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ text: portraitEditor.value }),
-                    });
-                    const data = await response.json();
-                    if (!response.ok || !data.ok) {
-                        throw new Error(data.error || 'Save failed');
-                    }
-                    portraitCommitted = data.text || portraitEditor.value;
-                    portraitDraftPending = false;
-                    if (portraitDiffWrap) {
-                        portraitDiffWrap.classList.add('hidden');
-                    }
-                    if (portraitDiff) {
-                        portraitDiff.innerHTML = '';
-                    }
-                    portraitStatus.textContent = 'Saved';
+                    await navigator.clipboard.writeText(editor.value || '');
+                    const status = _blockStatus(blockId);
+                    if (status) status.textContent = 'Copied';
                 } catch (err) {
-                    portraitStatus.textContent = '';
-                    alert(`Failed to save portrait: ${err.message}`);
-                } finally {
-                    btnEl.disabled = false;
+                    alert(`Failed to copy: ${err.message}`);
                 }
+            }
+
+            async function regeneratePortrait(btnEl) {
+                const card = _blockCard('portrait');
+                const generateBtn = card ? card.querySelector('.btn-block-generate') : btnEl;
+                return bootstrapBlockGenerate(generateBtn || btnEl);
+            }
+
+            async function savePortrait(btnEl) {
+                const card = _blockCard('portrait');
+                const saveBtn = card ? card.querySelector('.btn-block-save') : btnEl;
+                return bootstrapBlockSave(saveBtn || btnEl);
             }

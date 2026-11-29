@@ -59,7 +59,7 @@ Extracted from `jobs.py`. The rest of the application (including business logic 
 **Mutation modules (`mutations.py` facade):**
 - `mutations_upsert.py` — `upsert_job` (after a true INSERT, same txn before commit: if resolved catalog company has Avoid, set that job `viewed=1, hidden=0`), `update_jobs_relevance`, `delete_jobs`, `update_job_source`, `batch_update_and_delete_jobs`
 - `mutations_pipeline.py` — viewed/applied/hidden/interview/feedback plus `_INTERVIEW_FIELDS_CLEAR` / `_HIDDEN_CLEAR_IF_VIEWED_OR_APPLIED`; Apply / Interview-true auto-Promote (untouched only, via `ensure_company_for_raw` for non-blank); Unapply / unview / not-relevant clear Promote when untouched and idle (no remaining applied∧¬stopped membership jobs). Stop does **not** mutate Promote (client dialog → `POST /api/company/promote`)
-- `mutations_content.py` — summary/description/place/title_english, applied raw-text, cover letter
+- `mutations_content.py` — summary/description/place/title_english, applied raw-text, cover letter (`set_job_cover_letter` write-once; `update_job_cover_letter_text` editable bump for ADR-0003 day windows)
 - `mutations.py` re-exports every public name; `db/__init__.py` is unchanged
 
 **Skill modules (`skills.py` facade):**
@@ -146,8 +146,8 @@ Extracted from `jobs.py`. The rest of the application (including business logic 
 - No 90-day retention exemption for soft-hidden (same age-out as other non-interview rows)
 
 **Cover letter columns (`jobs` table):**
-- `cover_letter TEXT` — saved cover letter text for an applied job; one-time write via `set_job_cover_letter`
-- `cover_letter_requested INTEGER DEFAULT 0` — user checked “Cover letter” on the applied card; toggled via `set_job_cover_letter_requested` until text is saved
+- `cover_letter TEXT` — saved cover letter text for an applied job; first write via `set_job_cover_letter` (write-once helper) or editable re-save via `update_job_cover_letter_text` (product API `/api/applied/cover-letter` — bumps `updated_at` for ADR-0003 day windows)
+- `cover_letter_requested INTEGER DEFAULT 0` — user checked “Cover letter” on the applied card; toggled via `set_job_cover_letter_requested` until text is saved (stays requested once letter text exists)
 - Cleared with `_INTERVIEW_FIELDS_CLEAR` when `applied=0`
 
 **Applied date (`jobs.applied_at`):**

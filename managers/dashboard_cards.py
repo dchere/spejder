@@ -3,7 +3,7 @@
 import html as html_lib
 import os
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 
 from spejder.core import MANUAL_APPLIED_RAW_MARKER
 from spejder.extractors.skill_extractor import _normalize_skill_name
@@ -15,6 +15,70 @@ RELEVANCE_SCORE_CLASS = "relevance-score"
 APPLIED_DATE_CLASS = "applied-date"
 RELEVANCE_SCORE_TITLE = "Relevance score"
 APPLIED_DATE_TITLE = "Applied date"
+
+_COVER_LETTER_FIELD = "cover_letter"
+_MANUAL_DESCRIPTION_FIELD = "manual_description"
+
+
+def _position_tile_field_save_enabled(textarea: str, baseline: str) -> bool:
+    """ADR-0005: Save on when non-empty and differs from last saved/loaded baseline."""
+    current = str(textarea or "")
+    return bool(current.strip()) and current != str(baseline or "")
+
+
+def new_position_tile_save_session(
+    *,
+    cover_letter_baseline: str = "",
+    manual_description_baseline: str = "",
+) -> dict[str, str]:
+    """In-memory baselines for one position tile (cover letter + manual description)."""
+    return {
+        "cover_letter_baseline": str(cover_letter_baseline or ""),
+        "manual_description_baseline": str(manual_description_baseline or ""),
+    }
+
+
+def position_tile_save(session: dict[str, str], field: str, text: str) -> None:
+    """Successful Save: set that field's session baseline to the saved text."""
+    if field == _COVER_LETTER_FIELD:
+        session["cover_letter_baseline"] = str(text or "")
+        return
+    if field == _MANUAL_DESCRIPTION_FIELD:
+        session["manual_description_baseline"] = str(text or "")
+        return
+    raise ValueError(
+        f"position_tile_save field must be '{_COVER_LETTER_FIELD}' or "
+        f"'{_MANUAL_DESCRIPTION_FIELD}', got {field!r}"
+    )
+
+
+def position_tile_save_chrome(
+    session: dict[str, str],
+    *,
+    cover_letter_textarea: str,
+    manual_description_textarea: str,
+) -> dict[str, Any]:
+    """Per-field Save enable + baseline from session (Portrait-style dirty/empty chrome)."""
+    cover_baseline = session.get("cover_letter_baseline", "")
+    manual_baseline = session.get("manual_description_baseline", "")
+    return {
+        "cover_letter": {
+            "save_enabled": _position_tile_field_save_enabled(
+                cover_letter_textarea, cover_baseline
+            ),
+            "baseline": cover_baseline,
+        },
+        "manual_description": {
+            "save_enabled": _position_tile_field_save_enabled(
+                manual_description_textarea, manual_baseline
+            ),
+            "baseline": manual_baseline,
+        },
+    }
+
+
+def _save_disabled_attr(textarea: str, baseline: str) -> str:
+    return "" if _position_tile_field_save_enabled(textarea, baseline) else " disabled"
 
 
 def _format_applied_date(applied_at: str) -> str:
@@ -75,7 +139,11 @@ def _render_html_from_items(items, out_html: str, title: str):
         )
 
     template = jinja_env.get_template("report.html")
-    content = template.render(title=html_lib.escape(title), items_len=len(items), cards_html="".join(cards) if cards else "<p>No records found.</p>")
+    content = template.render(
+        title=html_lib.escape(title),
+        items_len=len(items),
+        cards_html="".join(cards) if cards else "<p>No records found.</p>",
+    )
 
     with open(out_html, "w", encoding="utf-8") as f:
         f.write(content)
@@ -152,40 +220,47 @@ def _build_job_cards(
             if has_manual_applied_text
             else '<span class="manual-status todo">Manual full text: not added</span>'
         )
+        # ADR-0005: SSR Save disabled when empty or equals loaded baseline.
+        raw_append_disabled = _save_disabled_attr("", "")
         manual_controls = (
             f"""
             <div class="applied-manual-input">
                 <p><strong>Add full applied description to raw text</strong></p>
-                <textarea class="raw-append-input" placeholder="Paste full job description here..."></textarea>
-                <div><button type="button" class="raw-append-btn" onclick="appendAppliedRawText({job_id}, this)">Append to raw text</button></div>
+                <textarea class="raw-append-input" data-save-baseline="" placeholder="Paste full job description here..."></textarea>
+                <div><button type="button" class="raw-append-btn" onclick="appendAppliedRawText({job_id}, this)"{raw_append_disabled}>Append to raw text</button></div>
             </div>
             """.strip()
             if is_applied and not has_manual_applied_text
             else ""
         )
-        cover_letter_saved = bool(str(item.get("cover_letter", "") or "").strip())
+        cover_letter_body = str(item.get("cover_letter", "") or "")
+        cover_letter_saved = bool(cover_letter_body.strip())
         cover_letter_requested = int(item.get("cover_letter_requested", 0) or 0) == 1
         cover_letter_controls = ""
         if is_applied:
             if cover_letter_saved:
-                escaped_body = html_lib.escape(str(item.get("cover_letter", "") or ""))
-                cover_letter_controls = (
-                    '<div class="cover-letter-section">'
-                    '<label class="cover-letter-wrap">'
-                    '<input type="checkbox" checked disabled /> Cover letter</label>'
-                    '<details class="cover-letter-viewer">'
-                    "<summary>Show letter</summary>"
-                    f'<pre class="cover-letter-saved-text">{escaped_body}</pre>'
-                    "</details>"
-                    "</div>"
-                )
+                # Editable after first save (ADR-0003 S7): textarea + Save bumps job last-mod.
+                # ADR-0005: baseline = loaded body; Save disabled while unchanged.
+                escaped_body = html_lib.escape(cover_letter_body)
+                baseline_attr = html_lib.escape(cover_letter_body, quote=True)
+                cover_save_disabled = _save_disabled_attr(cover_letter_body, cover_letter_body)
+                cover_letter_controls = f"""
+                <div class="cover-letter-section">
+                <label class="cover-letter-wrap"><input type="checkbox" checked disabled /> Cover letter</label>
+                <div class="applied-manual-input cover-letter-input">
+                    <textarea class="cover-letter-text" data-save-baseline="{baseline_attr}" placeholder="Paste cover letter here...">{escaped_body}</textarea>
+                    <div><button type="button" class="cover-letter-btn" onclick="saveCoverLetter({job_id}, this)"{cover_save_disabled}>Save</button></div>
+                </div>
+                </div>
+                """.strip()
             else:
                 cover_letter_input = ""
                 if cover_letter_requested:
+                    cover_save_disabled = _save_disabled_attr("", "")
                     cover_letter_input = f"""
                     <div class="applied-manual-input cover-letter-input">
-                        <textarea class="cover-letter-text" placeholder="Paste cover letter here..."></textarea>
-                        <div><button type="button" class="cover-letter-btn" onclick="saveCoverLetter({job_id}, this)">Save</button></div>
+                        <textarea class="cover-letter-text" data-save-baseline="" placeholder="Paste cover letter here..."></textarea>
+                        <div><button type="button" class="cover-letter-btn" onclick="saveCoverLetter({job_id}, this)"{cover_save_disabled}>Save</button></div>
                     </div>
                     """.strip()
                 checked_attr = "checked" if cover_letter_requested else ""
