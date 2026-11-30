@@ -42,6 +42,19 @@ def api_portrait_block_get(
     return {"ok": True, "text": text, "block_id": block_id}
 
 
+@router.get("/api/portrait/progress-status")
+def api_portrait_progress_status(
+    block_id: str = Query("portrait"),
+    runtime: ServerRuntime = Depends(get_runtime),
+):
+    """ADR-0010: polled prepare progress (phase + soft ETA when measurable)."""
+    payload = bp.progress_status(
+        (block_id or "portrait").strip() or "portrait",
+        runtime.runtime_profile,
+    )
+    return dict(payload)
+
+
 @router.post("/api/portrait/save")
 def api_portrait_save(
     req: PortraitSaveRequest, runtime: ServerRuntime = Depends(get_runtime)

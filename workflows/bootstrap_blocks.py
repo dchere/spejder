@@ -16,6 +16,10 @@ from spejder.workflows.bootstrap_blocks_prepare import (
     letter_language_for_voice,
     prepare,
 )
+from spejder.workflows.bootstrap_blocks_progress import (
+    progress_status,
+    record_progress_timing_sample,
+)
 from spejder.workflows.bootstrap_blocks_store import (
     UPDATE_HINT,
     BlockBusyError,
@@ -51,6 +55,8 @@ __all__ = [
     "load_reflection_report",
     "prepare_generate",
     "prepare_update",
+    "progress_status",
+    "record_progress_timing_sample",
     "reflection_report_path",
     "save_block_text",
     "save_cover_letter_text",

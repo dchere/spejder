@@ -15,7 +15,7 @@ Identical chrome across those bootstrap cards: fixed button positions, a layout-
 ## Decision
 
 1. **Button order.** On Self-introduction, Reflection, and Voice cards, the four controls appear left to right as **Generate**, then **Update**, then **Save**, then **Copy** — not Update before Generate. Those four stay consecutive: no status text between them.
-2. **Update-gate hint medium.** When Update is disabled for lack of a last-generated date, the string “Generate once first.” is a hint on the disabled Update control only (for example title, tooltip, or accessible description). It is not ordinary visible row text that pushes or reflows the button row. When Update is enabled because a last-generated date exists, that string is absent from Update’s title, tooltip, and accessible description, and is not ordinary visible button-row text. Generate stays available while the gate is closed. Existing Update-gate Empty Thens that only require the hint string and a disabled Update remain true; this record adds the medium, absence-when-enabled, and layout rules.
+2. **Update-gate hint medium.** When Update is disabled for lack of a last-generated date, the string “Generate once first.” is a hint on the disabled Update control only (for example title, tooltip, or accessible description). It is not ordinary visible row text that pushes or reflows the button row. When Update is enabled because a last-generated date exists, that string is absent from Update’s title, tooltip, and accessible description, and is not ordinary visible button-row text. Generate stays available while the gate is closed, except while prepare is in flight on that card — then both Generate and Update are disabled (same busy lock as ADR-0010; no blocking alert required). Existing Update-gate Empty Thens that only require the hint string and a disabled Update remain true; this record adds the medium, absence-when-enabled, layout rules, and that prepare-in-flight exception.
 3. **Shared end-of-row status.** Busy, error, and similar status for that card appear only in one shared status area after Copy at the very end of the button row. When status is showing, Generate, Update, Save, and Copy remain consecutive in that left-to-right order with no status text between them. Status must not sit between buttons or separate them.
 4. **Unchanged elsewhere.** Card labels, voice-card presence rules, Save dirty/empty enablement, Copy from the current textarea, Update vs Generate corpus/modes, accept/date/diff, hard-fail and slice-skip rules, and ADR-0004 panel chrome stay as their still-accepted scenarios state. Errors remain on that card; this record only places that card’s chrome status after Copy when status is showing.
 
@@ -29,8 +29,9 @@ Identical chrome across those bootstrap cards: fixed button positions, a layout-
 
 - Left-to-right order on Self-introduction, Reflection, and Voice: Generate, Update, Save, Copy, consecutive with no status text between them.
 - “Generate once first.” only as a hint on disabled Update — not visible ordinary row text that shifts the button row; absent from Update (title, tooltip, accessible description) and from ordinary button-row text once a last-generated date exists.
+- Generate remains available while the Update gate is closed, except while prepare is in flight on that card (both Generate and Update disabled; no blocking alert) — same busy lock as ADR-0010.
 - When busy or error status is showing: only in the shared area after Copy; the four buttons remain consecutive in that order with no status text between them.
-- Does not change when Update becomes enabled, Save dirty rules, Copy contents, Update/Generate modes, or hard-fail / slice-skip outcomes.
+- Does not change when Update becomes enabled (aside from prepare-in-flight busy), Save dirty rules, Copy contents, Update/Generate modes, or hard-fail / slice-skip outcomes.
 - Does not reopen ADR-0004 page title or hidden-until-Portrait-mode chrome.
 
 ## Scenarios
@@ -43,7 +44,7 @@ The user opens the Portrait page and sees Self-introduction, Reflection, and a v
 
 ### S2 — Update-gate hint on disabled Update only
 
-When a bootstrap card has no last-generated date, Update is disabled and “Generate once first.” is available only as a hint on that Update control — not as ordinary visible row text that shifts the button row. Generate remains available. This clarifies medium and layout; it does not replace the Empty Update-gate rows that still require the hint string and disabled Update.
+When a bootstrap card has no last-generated date, Update is disabled and “Generate once first.” is available only as a hint on that Update control — not as ordinary visible row text that shifts the button row. Generate remains available except while prepare is in flight on that card (both Generate and Update disabled; no blocking alert). This clarifies medium and layout; it does not replace the Empty Update-gate rows that still require the hint string and disabled Update.
 
 ## Behavior
 
@@ -65,4 +66,4 @@ When a bootstrap card has no last-generated date, Update is disabled and “Gene
 |------|-------|------|------|
 | Empty | A Self-introduction, Reflection, or voice card has no last-generated date | User views that card’s chrome | Update is disabled; “Generate once first.” is available only as a hint on the disabled Update control (title, tooltip, or accessible description); that string is not shown as ordinary visible text in the button row that shifts Generate, Update, Save, or Copy; Generate remains available to invoke |
 | Success | That same card type has a last-generated date | User views that card’s chrome | Update is enabled for the Update-gate reason; “Generate once first.” is absent from Update (title, tooltip, and accessible description) and is not ordinary visible text in the button row |
-| Failure that matters | A Self-introduction, Reflection, or voice card has no last-generated date; busy or error status is also showing for that block | User views that card’s button row | Update stays disabled with “Generate once first.” only as a hint on Update; that string is not ordinary visible row text; status text appears only in the shared area after Copy; Generate remains available to invoke |
+| Failure that matters | A Self-introduction, Reflection, or voice card has no last-generated date; busy or error status is also showing for that block | User views that card’s button row | Update stays disabled with “Generate once first.” only as a hint on Update; that string is not ordinary visible row text; status text appears only in the shared area after Copy; Generate remains available to invoke except while prepare is in flight on that card, when both Generate and Update are disabled (same busy lock as ADR-0010); no blocking alert is required |

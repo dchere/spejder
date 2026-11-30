@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from datetime import date, datetime, timezone
 from typing import Any
 
@@ -19,6 +20,20 @@ from spejder.managers.language_manager.translation_config import (
 )
 from spejder.managers.language_manager.utils import _language_checker_threshold
 from spejder.parsers.cv_parser import load_cv_text
+from spejder.workflows.bootstrap_blocks_progress import (
+    PHASE_ASSEMBLING_CORPUS,
+    PHASE_CALLING_MODEL,
+    PHASE_FITTING_CONTEXT,
+    PHASE_MERGING_META_COVER,
+    PHASE_REVIEWING_DRAFT,
+    PHASE_SCRUBBING,
+    PHASE_SHAPING_OUTPUT,
+    PHASE_TRANSLATING_LETTERS,
+    begin_progress,
+    fail_progress,
+    finish_progress,
+    set_progress_phase,
+)
 from spejder.workflows.bootstrap_blocks_si_context_fit import (
     context_fit_refuse_message,
     fit_self_introduction_accents,
@@ -388,11 +403,14 @@ def _letter_accents(
         raw_letters.append(letter)
     if not raw_letters:
         return [], strip_tokens, False
+    set_progress_phase("portrait", PHASE_TRANSLATING_LETTERS)
     english_letters = [
         _translate_letter_to_english(letter, profile) for letter in raw_letters
     ]
     english_letters = [text for text in english_letters if (text or "").strip()]
+    set_progress_phase("portrait", PHASE_MERGING_META_COVER)
     merged = _merge_english_letters_into_meta_cover(english_letters)
+    set_progress_phase("portrait", PHASE_SCRUBBING)
     scrubbed = _scrub_meta_cover(merged, strip_tokens)
     if not scrubbed.strip():
         return [], strip_tokens, True
@@ -644,6 +662,7 @@ def _prepare_voice(
     lang = block_id.split(":", 1)[1].strip().lower()
     prior = load_block_text(block_id, profile)
     since = last_generated_day(block_id, profile) if mode == "update" else None
+    set_progress_phase(block_id, PHASE_ASSEMBLING_CORPUS)
     pairs = _voice_letters(db_path, profile, lang, since)
     # Insufficient = no letters in set, or nothing left after strip (no char-count floor).
     usable = [text for _, text in pairs if text.strip()]
@@ -661,7 +680,9 @@ def _prepare_voice(
         preserve=preserve,
         lang=lang,
     )
+    set_progress_phase(block_id, PHASE_CALLING_MODEL)
     draft = _run_llm(llm, prompt, profile)
+    set_progress_phase(block_id, PHASE_REVIEWING_DRAFT)
     return {
         "draft": draft,
         "committed": prior,
@@ -697,6 +718,7 @@ def _prepare_self_introduction(
     cv_text = _cv_text(profile)
     have = _skills_have(profile)
     preserve = mode == "update"
+    set_progress_phase("portrait", PHASE_FITTING_CONTEXT)
     accents, soft_note = fit_self_introduction_accents(
         accents=accents,
         prior=prior,
@@ -716,6 +738,7 @@ def _prepare_self_introduction(
         preserve=preserve,
     )
     try:
+        set_progress_phase("portrait", PHASE_CALLING_MODEL)
         raw = _run_llm(llm, prompt, profile)
     except Exception as exc:
         leftover_prompt = _build_self_introduction_prompt(
@@ -740,6 +763,7 @@ def _prepare_self_introduction(
                 )
                 prompt = leftover_prompt
                 try:
+                    set_progress_phase("portrait", PHASE_CALLING_MODEL)
                     raw = _run_llm(llm, prompt, profile)
                 except Exception as retry_exc:
                     # Accents now at zero; overflow → Decision 6 refuse.
@@ -764,6 +788,7 @@ def _prepare_self_introduction(
                     mode, str(exc) or type(exc).__name__
                 )
             ) from exc
+    set_progress_phase("portrait", PHASE_REVIEWING_DRAFT)
     draft = _enforce_self_introduction_shape(raw, strip_tokens, mode=mode)
     result: dict[str, Any] = {
         "draft": draft,
@@ -792,6 +817,7 @@ def _prepare_reflection(
     clear_pending_reflection_report(profile)
     prior = load_block_text("reflection", profile)
     since = last_generated_day("reflection", profile) if mode == "update" else None
+    set_progress_phase("reflection", PHASE_ASSEMBLING_CORPUS)
     want = _skills_want(profile)
     feedback = _feedback_items(db_path, since)
     applied = _applied_position_items(db_path, since)
@@ -821,6 +847,7 @@ def _prepare_reflection(
     if mode == "update":
         prompt = prompt + "\n\nUPDATED TECHNICAL ANALYSIS REPORT:\n" + report
     try:
+        set_progress_phase("reflection", PHASE_CALLING_MODEL)
         notes = _run_llm(llm, prompt, profile)
     except Exception as exc:
         # ADR-0008: model/system fail → hard-fail cue; do not invent a bucket.
@@ -834,6 +861,7 @@ def _prepare_reflection(
                 "the model returned empty or unusable analysis notes",
             )
         )
+    set_progress_phase("reflection", PHASE_SHAPING_OUTPUT)
     draft = _visible_reflection_from_report(report)
     if not draft.strip():
         raise ReflectionPrepareError(
@@ -854,13 +882,31 @@ def prepare(block_id: str, db_path: str, profile: AppConfig, llm: Any, mode: str
     lock = lock_for(block_id)
     if not lock.acquire(blocking=False):
         raise BlockBusyError(f"block {block_id} busy: update/generate already in progress")
+    begin_progress(block_id, profile)
+    started = time.monotonic()
+    # Track outcome so BaseException (e.g. interrupt) cannot leave in_progress stuck
+    # after the busy lock is released.
+    outcome = "pending"
+    fail_msg = ""
     try:
-        if block_id.startswith("voice:"):
-            return _prepare_voice(block_id, db_path, profile, llm, mode=mode)
-        if block_id == "portrait":
-            return _prepare_self_introduction(db_path, profile, llm, mode=mode)
-        if block_id == "reflection":
-            return _prepare_reflection(db_path, profile, llm, mode=mode)
-        raise ValueError(f"unknown block_id: {block_id}")
+        try:
+            if block_id.startswith("voice:"):
+                result = _prepare_voice(block_id, db_path, profile, llm, mode=mode)
+            elif block_id == "portrait":
+                result = _prepare_self_introduction(db_path, profile, llm, mode=mode)
+            elif block_id == "reflection":
+                result = _prepare_reflection(db_path, profile, llm, mode=mode)
+            else:
+                raise ValueError(f"unknown block_id: {block_id}")
+        except Exception as exc:
+            outcome = "fail"
+            fail_msg = str(exc)
+            raise
+        outcome = "ok"
+        return result
     finally:
+        if outcome == "ok":
+            finish_progress(block_id, profile, elapsed=time.monotonic() - started)
+        else:
+            fail_progress(block_id, profile, fail_msg or "prepare interrupted")
         lock.release()

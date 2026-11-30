@@ -356,6 +356,53 @@ def _assert_ltr_generate_update_save_copy(test: unittest.TestCase, toolbar: str,
     )
 
 
+def _assert_js_prepare_in_flight_disables_generate_and_update(
+    test: unittest.TestCase, html: str, msg: str
+) -> None:
+    """Then (ADR-0009 S2 / ADR-0010 busy): prepare in flight → both Generate and Update disabled; no alert."""
+    action_js = _extract_js_function_body(html, "_bootstrapBlockAction")
+    test.assertRegex(
+        action_js,
+        r"prepareInFlight",
+        msg=f"{msg}: prepare-in-flight busy lock required (same as ADR-0010)",
+    )
+    gen_disabled = re.search(
+        r"(?:querySelector\([^)]*btn-block-generate[^)]*\)|btn-block-generate)"
+        r"[\s\S]{0,160}?\.disabled\s*=\s*true",
+        action_js,
+        flags=re.I,
+    )
+    upd_disabled = re.search(
+        r"(?:querySelector\([^)]*btn-block-update[^)]*\)|btn-block-update)"
+        r"[\s\S]{0,160}?\.disabled\s*=\s*true",
+        action_js,
+        flags=re.I,
+    )
+    both_via_shared = re.search(
+        r"(?:\[|\()\s*[`'\"]\.btn-block-generate[`'\"]\s*,\s*[`'\"]\.btn-block-update[`'\"]"
+        r"|[`'\"]\.btn-block-update[`'\"]\s*,\s*[`'\"]\.btn-block-generate[`'\"]",
+        action_js,
+        flags=re.I,
+    ) and re.search(r"\.disabled\s*=\s*true", action_js)
+    test.assertTrue(
+        bool((gen_disabled and upd_disabled) or both_via_shared),
+        msg=(
+            f"{msg}: while prepare is in flight, both Generate and Update must be "
+            "disabled (same busy lock as ADR-0010)"
+        ),
+    )
+    early = re.search(r"prepareInFlight[\s\S]{0,240}?return\s*;", action_js)
+    test.assertIsNotNone(
+        early,
+        msg=f"{msg}: prepare-in-flight must block a second Generate/Update start",
+    )
+    test.assertNotIn(
+        "alert(",
+        early.group(0),
+        msg=f"{msg}: no blocking alert is required",
+    )
+
+
 class _Adr0009Case(unittest.TestCase):
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()
@@ -605,7 +652,7 @@ class Adr0009S2UpdateGateHintTest(_Adr0009Case):
             )
 
     def test_adr0009_s2_failure_gate_hint_and_status_after_copy(self):
-        """ADR-0009 S2 Failure: no date + busy/error → gate on Update only; status after Copy; Generate available."""
+        """ADR-0009 S2 Failure: gate hint on Update; status after Copy; Generate available except prepare-in-flight (both disabled)."""
         profile = self._profile("da")
         html = _render_portrait_page(self.tmpdir, profile)
         panel = _portrait_panel(html)
@@ -623,10 +670,14 @@ class Adr0009S2UpdateGateHintTest(_Adr0009Case):
                 flags=re.I,
             )
             self.assertIsNotNone(generate)
+            # Idle / not prepare-in-flight: Generate remains available to invoke.
             self.assertNotRegex(
                 generate.group(0),
                 r"\bdisabled\b",
-                msg=f"ADR-0009 S2 Failure: {block_id} Generate remains available",
+                msg=(
+                    f"ADR-0009 S2 Failure: {block_id} Generate remains available to invoke "
+                    "when prepare is not in flight"
+                ),
             )
             # Then: status text only in shared area after Copy (not missing, not elsewhere).
             _assert_status_text_only_after_copy(
@@ -661,6 +712,12 @@ class Adr0009S2UpdateGateHintTest(_Adr0009Case):
                     "with status only after Copy"
                 ),
             )
+        # Except while prepare is in flight: both Generate and Update disabled; no alert.
+        _assert_js_prepare_in_flight_disables_generate_and_update(
+            self,
+            html,
+            msg="ADR-0009 S2 Failure",
+        )
 
 
 if __name__ == "__main__":
