@@ -64,6 +64,8 @@ Spejder supplies an editable bootstrap of English who-I-am (profile portrait), E
 
 ### S1 — Flat card stack, labels, independent chrome
 
+Status: superseded by ADR-0006 S1
+
 The user opens the Portrait page and sees Portrait (who-I-am), Reflection, and a voice card per configured language (English + each non-empty optional). Each card has Update, Generate, Save, and Copy. Copy uses the current textarea; Save enables only when dirty.
 
 ### S2 — Voice Update vs Generate
@@ -72,9 +74,13 @@ The user runs voice L’s Update (since-day letters + preserve prior) or Generat
 
 ### S3 — Portrait (who-I-am) Update vs Generate
 
+Status: superseded by ADR-0006 S2
+
 The user runs Portrait Update (always CV + all Have + all Want + day-filtered feedback; preserve prior) or Generate (full Portrait corpus, no preserve-prior), reviews a line-level diff, and Saves. Voice/Reflection chrome is not invoked.
 
 ### S4 — Reflection Update vs Generate; chrome independence
+
+Status: superseded by ADR-0006 S5
 
 The user runs Reflection Update or Generate with the same dual-mode contract as Portrait for Reflection’s corpus rules (always CV + all Have + all Want + day-filtered feedback on Update; full corpus on Generate). Other blocks are unaffected. Copy remains available for consistency.
 

@@ -1,4 +1,4 @@
-"""ADR-0003: Portrait / Reflection / per-language voice Update·Generate·Save·Copy."""
+"""ADR-0003 / ADR-0006 / ADR-0007 / ADR-0008: Self-introduction / Reflection / voice Update·Generate·Save·Copy."""
 
 from __future__ import annotations
 
@@ -8,6 +8,10 @@ from spejder.config import AppConfig
 from spejder.db import update_job_cover_letter_text
 from spejder.workflows.bootstrap_blocks_prepare import (
     SORRY,
+    BootstrapBlockPrepareError,
+    ReflectionInsufficientError,
+    ReflectionPrepareError,
+    SelfIntroductionPrepareError,
     configured_voice_languages,
     letter_language_for_voice,
     prepare,
@@ -17,28 +21,42 @@ from spejder.workflows.bootstrap_blocks_store import (
     BlockBusyError,
     accept_block,
     chrome_state,
+    clear_pending_reflection_report,
     last_generated_day,
     load_block_text,
+    load_reflection_report,
+    reflection_report_path,
     save_block_text,
+    save_reflection_report,
     set_last_generated_day,
+    set_pending_reflection_report,
 )
 
 __all__ = [
     "SORRY",
     "UPDATE_HINT",
     "BlockBusyError",
+    "BootstrapBlockPrepareError",
+    "ReflectionInsufficientError",
+    "ReflectionPrepareError",
+    "SelfIntroductionPrepareError",
     "accept_block",
     "chrome_state",
+    "clear_pending_reflection_report",
     "configured_voice_languages",
     "display_block_text",
     "last_generated_day",
     "letter_language_for_voice",
     "load_block_text",
+    "load_reflection_report",
     "prepare_generate",
     "prepare_update",
+    "reflection_report_path",
     "save_block_text",
     "save_cover_letter_text",
+    "save_reflection_report",
     "set_last_generated_day",
+    "set_pending_reflection_report",
 ]
 
 

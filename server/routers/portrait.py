@@ -1,4 +1,4 @@
-"""Portrait / Reflection / voice bootstrap API routes (ADR-0003)."""
+"""Portrait / Reflection / voice bootstrap API routes (ADR-0003 / ADR-0006 / ADR-0007 / ADR-0008)."""
 
 from fastapi import APIRouter, Body, Depends, Query
 from fastapi.responses import JSONResponse
@@ -47,10 +47,17 @@ def api_portrait_save(
     req: PortraitSaveRequest, runtime: ServerRuntime = Depends(get_runtime)
 ):
     block_id = (req.block_id or "portrait").strip() or "portrait"
-    if req.accept:
-        bp.accept_block(block_id, runtime.runtime_profile, req.text)
-    else:
-        bp.save_block_text(block_id, runtime.runtime_profile, req.text)
+    try:
+        if req.accept:
+            bp.accept_block(block_id, runtime.runtime_profile, req.text)
+        else:
+            bp.save_block_text(block_id, runtime.runtime_profile, req.text)
+    except ValueError as exc:
+        # ADR-0008: Reflection accept without a real report must not invent/bump.
+        return JSONResponse(
+            status_code=400,
+            content={"ok": False, "error": str(exc)},
+        )
     chrome = bp.chrome_state(block_id, runtime.runtime_profile, textarea=req.text)
     print(f"API: saved block {block_id} (chars={len(req.text)}, accept={req.accept})")
     return {
@@ -100,11 +107,33 @@ def _run_block_action(runtime: ServerRuntime, block_id: str, mode: str):
         )
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
+    except bp.ReflectionInsufficientError as exc:
+        # ADR-0008: insufficient/skip — not accept-ready; surface on the block.
+        print(f"API: portrait {mode} insufficient for {block_id}: {exc}")
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
+    except bp.BootstrapBlockPrepareError as exc:
+        # ADR-0007 / ADR-0008 hard-fail: try-again / help-fix; no invented draft.
+        print(f"API: portrait {mode} failed for {block_id}: {exc}")
+        return JSONResponse(status_code=500, content={"ok": False, "error": str(exc)})
     except Exception as exc:
         print(f"API: portrait {mode} failed for {block_id}: {exc}")
+        if block_id == "portrait":
+            error = (
+                f"Self-introduction {mode} failed: {exc}. "
+                "Saved Self-introduction is unchanged. "
+                "Please try again or get help fixing."
+            )
+        elif block_id == "reflection":
+            error = (
+                f"Reflection {mode} failed: {exc}. "
+                "Saved Reflection is unchanged. "
+                "Please try again or get help fixing."
+            )
+        else:
+            error = f"{block_id} {mode} failed: {exc}"
         return JSONResponse(
             status_code=500,
-            content={"ok": False, "error": f"{block_id} {mode} failed: {exc}"},
+            content={"ok": False, "error": error},
         )
     print(
         f"API: {block_id} {mode} draft generated "

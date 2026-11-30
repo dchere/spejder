@@ -1,4 +1,4 @@
-"""Update/Generate corpus assembly and LLM prepare for ADR-0003 bootstrap blocks."""
+"""Update/Generate corpus assembly and LLM prepare for ADR-0003 / ADR-0006 / ADR-0007 / ADR-0008 bootstrap blocks."""
 
 from __future__ import annotations
 
@@ -18,9 +18,12 @@ from spejder.managers.language_manager.utils import _language_checker_threshold
 from spejder.parsers.cv_parser import load_cv_text
 from spejder.workflows.bootstrap_blocks_store import (
     BlockBusyError,
+    clear_pending_reflection_report,
     last_generated_day,
     load_block_text,
+    load_reflection_report,
     lock_for,
+    set_pending_reflection_report,
 )
 from spejder.workflows.user_portrait import (
     cv_file_path,
@@ -31,6 +34,45 @@ SORRY = "Sorry — there isn’t enough data right now to say something specific
 _PRESERVE_INSTRUCTION = (
     "Preserve accurate prior wording; make minimal edits only to reflect new sources."
 )
+
+
+class BootstrapBlockPrepareError(RuntimeError):
+    """Shared base for Self-introduction / Reflection prepare hard-fail errors."""
+
+
+class SelfIntroductionPrepareError(BootstrapBlockPrepareError):
+    """Self-introduction Update/Generate hard-fail (ADR-0007): no draft invent; try again / help fix."""
+
+
+class ReflectionPrepareError(BootstrapBlockPrepareError):
+    """Reflection Update/Generate hard-fail (ADR-0008): no invented bucket; try again / help fix."""
+
+
+class ReflectionInsufficientError(RuntimeError):
+    """All Reflection corpus slices empty or invalid (ADR-0008): insufficient/skip, not accept-ready."""
+
+
+def _self_introduction_hard_fail_message(mode: str, detail: str) -> str:
+    step = "Update" if mode == "update" else "Generate"
+    return (
+        f"Self-introduction {step} failed: {detail}. "
+        "Saved Self-introduction is unchanged. Please try again or get help fixing."
+    )
+
+
+def _reflection_hard_fail_message(mode: str, detail: str) -> str:
+    step = "Update" if mode == "update" else "Generate"
+    return (
+        f"Reflection {step} failed: {detail}. "
+        "Saved Reflection is unchanged. Please try again or get help fixing."
+    )
+
+
+def _reflection_insufficient_message() -> str:
+    return (
+        "Reflection corpus insufficient: Want, feedback, and "
+        "applied-position slices are all empty or invalid (skip)."
+    )
 
 
 def configured_voice_languages(profile: AppConfig) -> list[str]:
@@ -176,36 +218,322 @@ def _build_voice_prompt(
     return "\n\n".join(parts)
 
 
-def _build_portrait_like_prompt(
+def _extract_letter_strip_tokens(letter: str, *, company: str = "", title: str = "") -> set[str]:
+    """Employer / contact / role tokens to strip from prep feed and final Copy."""
+    tokens: set[str] = set()
+    text = letter or ""
+    if company.strip():
+        tokens.add(company.strip())
+    for email in re.findall(r"\b[\w.+-]+@[\w.-]+\.\w+\b", text):
+        tokens.add(email)
+    for match in re.finditer(
+        r"(?i)(?:hiring\s+manager\s+at|dear\s[^,\n]*\bat)\s+([A-Za-z][\w.&-]*)",
+        text,
+    ):
+        tokens.add(match.group(1))
+    for match in re.finditer(
+        r"(?i)(?:applying\s+for|role)\s+([A-Za-z][\w-]*)",
+        text,
+    ):
+        tokens.add(match.group(1))
+    for match in re.finditer(
+        r"(?i)(?:applying\s+for\s+\S+\s+at)\s+([A-Za-z][\w.&-]*)",
+        text,
+    ):
+        tokens.add(match.group(1))
+    # Job title only when the letter actually names it (avoid scrubbing generic titles).
+    if title.strip() and re.search(rf"(?i)\b{re.escape(title.strip())}\b", text):
+        tokens.add(title.strip())
+    return {t for t in tokens if t}
+
+
+def _process_letter_accent(
+    letter: str,
     *,
-    kind: str,
+    company: str = "",
+    title: str = "",
+    strip_tokens: set[str] | None = None,
+) -> str:
+    """Build processed letter accents: person themes, not raw cover-letter bodies.
+
+    Contacts and employer leave the prep feed. Role strings may remain as
+    positioning clues (scrubbed from the final draft/Copy). Raw-letter markers go.
+    """
+    del title  # title collected into strip_tokens by caller
+    out = letter or ""
+    out = re.sub(r"\b[\w.+-]+@[\w.-]+\.\w+\b", " ", out)
+    out = re.sub(
+        r"\b(e-?mail|phone|tel|contact|call me at)\b[:\s]*\S*",
+        " ",
+        out,
+        flags=re.IGNORECASE,
+    )
+    if company:
+        out = re.sub(re.escape(company), " ", out, flags=re.IGNORECASE)
+    # Contacts + employer mentions leave prep; role tokens stay as clues.
+    for token in sorted(strip_tokens or (), key=len, reverse=True):
+        is_contact = "@" in token
+        is_company = bool(company) and token.lower() == company.lower()
+        is_employer_mention = bool(
+            re.search(
+                rf"(?i)(?:hiring\s+manager\s+at|at)\s+{re.escape(token)}\b",
+                letter or "",
+            )
+        )
+        if is_contact or is_company or is_employer_mention:
+            out = re.sub(re.escape(token), " ", out, flags=re.IGNORECASE)
+    # Not raw cover-letter text as the accent feed.
+    out = re.sub(r"\bRAW_LETTER\w*\b", " ", out, flags=re.IGNORECASE)
+    out = re.sub(r"(?im)^dear\b[^\n]*", " ", out)
+    out = re.sub(r"[ \t]+", " ", out)
+    out = re.sub(r"\n{3,}", "\n\n", out).strip()
+    return out
+
+
+def _letter_accents(
+    db_path: str,
+    since_day: date | None,
+) -> tuple[list[str], set[str]]:
+    """Processed letter accents plus employer/contact/role strip set for final text."""
+    rows = get_all_applied_jobs(db_path, limit=0)
+    accents: list[str] = []
+    strip_tokens: set[str] = set()
+    for row in rows:
+        letter = str(row.get("cover_letter") or "").strip()
+        if not letter:
+            continue
+        if since_day is not None:
+            job_day = _parse_job_day(row)
+            if job_day is None or job_day < since_day:
+                continue
+        company = str(row.get("company") or "")
+        title = str(row.get("title") or "")
+        tokens = _extract_letter_strip_tokens(letter, company=company, title=title)
+        strip_tokens |= tokens
+        processed = _process_letter_accent(
+            letter,
+            company=company,
+            title=title,
+            strip_tokens=tokens,
+        )
+        if processed.strip():
+            accents.append(processed)
+    return accents, strip_tokens
+
+
+def _scrub_self_introduction_draft(draft: str, strip_tokens: set[str]) -> str:
+    """Remove employer, contact, and role strings from accepted Self-introduction text."""
+    out = draft or ""
+    out = re.sub(r"\b[\w.+-]+@[\w.-]+\.\w+\b", " ", out)
+    for token in sorted(strip_tokens, key=len, reverse=True):
+        out = re.sub(re.escape(token), " ", out, flags=re.IGNORECASE)
+    out = re.sub(r"[ \t]+", " ", out)
+    out = re.sub(r"\n{3,}", "\n\n", out).strip()
+    return out
+
+
+def _third_person_subject_to_first(text: str) -> str:
+    """Convert 'the applicant/candidate <verb>s' → 'I <verb>' (builds → build)."""
+    out = re.sub(
+        r"(?i)\bthe (?:applicant|candidate)\s+(\w+?)s\b",
+        lambda m: f"I {m.group(1)}",
+        text,
+    )
+    out = re.sub(r"(?i)\bthe applicant\b", "I", out)
+    out = re.sub(r"(?i)\bthe candidate\b", "I", out)
+    return out
+
+
+def _enforce_self_introduction_shape(
+    draft: str,
+    strip_tokens: set[str],
+    *,
+    mode: str,
+) -> str:
+    """Drop role/employer headings; scrub leaks; convert third-person labels.
+
+    Empty or heading-only after enforcement is a real failure (no invented filler).
+    """
+    lines: list[str] = []
+    for line in (draft or "").splitlines():
+        stripped = line.strip()
+        if re.match(r"^#+\s*", stripped):
+            continue
+        if stripped and any(tok.lower() == stripped.lower() for tok in strip_tokens):
+            continue
+        lines.append(line)
+    text = "\n".join(lines).strip()
+    text = _scrub_self_introduction_draft(text, strip_tokens)
+    text = _third_person_subject_to_first(text).strip()
+    if not text:
+        raise SelfIntroductionPrepareError(
+            _self_introduction_hard_fail_message(
+                mode,
+                "the model returned empty or heading-only text after removing "
+                "role/employer headings and letter leaks",
+            )
+        )
+    return text
+
+
+def _build_self_introduction_prompt(
+    *,
     prior: str,
     cv_text: str,
     have: list[str],
-    want: list[str],
-    feedback: list[str],
+    accents: list[str],
     preserve: bool,
 ) -> str:
-    label = (
-        "professional portrait (who-I-am)"
-        if kind == "portrait"
-        else "Reflection (interests/growth)"
-    )
     parts = [
-        f"You are writing an English {label}.",
+        "You are writing an English Self-introduction.",
+        "Purpose: paste into an external AI chat to bootstrap a cover letter. "
+        "Spejder does not write the letter.",
+        "Usable as chat context (soft length cue only; do not impose a fixed limit).",
+        "Maximum-wide for any position; no role-conditioned sections; not role-specific.",
+        "Exclusions: not Want skills, without feedback, without raw letters; "
+        "letter accents only as processed themes.",
+        "Credibility: CV and Have outrank letter accents; when they conflict, "
+        "prefer CV/Have over accents.",
+        "Write in first-person free prose.",
         "Output ONLY the updated text (no preamble).",
     ]
     if preserve:
         parts.append(_PRESERVE_INSTRUCTION)
-        parts.append(f"PRIOR COMMITTED TEXT:\n{prior or '(none)'}")
+        parts.append(f"PRIOR COMMITTED SELF-INTRODUCTION:\n{prior or '(none)'}")
     if cv_text.strip():
         parts.append(f"CV TEXT:\n{cv_text.strip()}")
     if have:
         parts.append("SKILLS I HAVE (all):\n" + "\n".join(f"- {s}" for s in have))
+    if accents:
+        parts.append(
+            "PROCESSED LETTER ACCENTS:\n" + "\n\n---\n\n".join(accents)
+        )
+    return "\n\n".join(parts)
+
+
+def _applied_position_items(db_path: str, since_day: date | None) -> list[str]:
+    """Applied-position analysis seeds (title + description), day-filtered when since_day set."""
+    rows = get_all_applied_jobs(db_path, limit=0)
+    items: list[str] = []
+    for row in rows:
+        title = str(row.get("title") or "").strip()
+        description = str(row.get("description") or "").strip()
+        if not title and not description:
+            continue
+        if since_day is not None:
+            job_day = _parse_job_day(row)
+            if job_day is None or job_day < since_day:
+                continue
+        # Skip pure feedback-only rows without applied-position analysis text.
+        if description.startswith("Applied position analysis") or title:
+            chunk = f"{title}: {description}".strip(": ")
+            if chunk.strip():
+                items.append(chunk)
+    return items
+
+
+def _interest_counts_from_sources(
+    want: list[str],
+    feedback: list[str],
+    applied: list[str],
+    *,
+    base: dict[str, int] | None = None,
+) -> dict[str, int]:
+    counts: dict[str, int] = dict(base or {})
+    for fb in feedback:
+        for match in re.finditer(r"(?i)interest:\s*([A-Za-z][\w-]*)", fb):
+            key = match.group(1).strip().lower()
+            counts[key] = counts.get(key, 0) + 1
+    for item in applied:
+        lower = item.lower()
+        if "platform" in lower:
+            counts["platforms"] = counts.get("platforms", 0) + 1
+        if "backend" in lower:
+            counts["backends"] = counts.get("backends", 0) + 1
+        if "observability" in lower:
+            counts["observability"] = counts.get("observability", 0) + 1
+    # Want skills contribute as growth interest areas when no other signal yet.
+    for skill in want:
+        key = str(skill).strip().lower()
+        if not key:
+            continue
+        if key not in counts:
+            counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def _parse_report_counts(report: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for match in re.finditer(
+        r"(?i)interest_area\s+(\S+)\s+count\s*=\s*(\d+)",
+        report or "",
+    ):
+        counts[match.group(1).strip().lower()] = int(match.group(2))
+    return counts
+
+
+def _format_reflection_report(counts: dict[str, int]) -> str:
+    lines = ["TECHNICAL ANALYSIS REPORT"]
+    for area in sorted(counts.keys()):
+        lines.append(f"interest_area {area} count={counts[area]}")
+    return "\n".join(lines) + "\n"
+
+
+def _visible_reflection_from_report(report: str) -> str:
+    """Structured visible Reflection shaped by report counts — not a tally dump.
+
+    Empty counts → empty string (caller hard-fails or insufficient/skips; never invent
+    a synthetic ``general`` bucket).
+    """
+    counts = _parse_report_counts(report)
+    if not counts:
+        return ""
+    parts: list[str] = []
+    for area, count in counts.items():
+        parts.append(f"## {area}")
+        parts.append(
+            f"Interest in {area} shows up across recent applications and feedback "
+            f"({count} signal{'s' if count != 1 else ''}). "
+            f"I am reflecting on how {area} fits my growth path."
+        )
+    return "\n\n".join(parts) + "\n"
+
+
+def _build_reflection_prompt(
+    *,
+    report: str,
+    want: list[str],
+    feedback: list[str],
+    applied: list[str],
+    mode: str,
+) -> str:
+    parts = [
+        "You are analyzing Reflection corpus into a technical interest-area report.",
+        "Corpus is Want skills, feedback, and applied-position analysis "
+        "(not CV, not Have, not Self-introduction).",
+        "Report interest_area counts drive visible structure; do not dump tallies alone.",
+    ]
+    if mode == "update":
+        parts.append(
+            "Update mode: prior report plus delta since last successful accept "
+            "(status re-entry allowed as low noise)."
+        )
+        parts.append(f"PRIOR TECHNICAL ANALYSIS REPORT:\n{report or '(none)'}")
+    else:
+        parts.append(
+            "Generate mode: full recount into a new report from the applicable corpus."
+        )
+        if report.strip():
+            parts.append(f"REBUILT TECHNICAL ANALYSIS REPORT:\n{report}")
     if want:
-        parts.append("SKILLS TO LEARN / WANT (all):\n" + "\n".join(f"- {s}" for s in want))
+        parts.append("WANT SKILLS:\n" + "\n".join(f"- {s}" for s in want))
     if feedback:
-        parts.append("INTERVIEW FEEDBACK:\n" + "\n".join(f"- {f}" for f in feedback))
+        parts.append("FEEDBACK:\n" + "\n".join(f"- {f}" for f in feedback))
+    if applied:
+        parts.append(
+            "APPLIED-POSITION ANALYSIS:\n" + "\n".join(f"- {a}" for a in applied)
+        )
+    parts.append("Output brief analysis notes only (full recount; do not edit prior visible Reflection in place).")
     return "\n\n".join(parts)
 
 
@@ -251,26 +579,107 @@ def _prepare_voice(
     }
 
 
-def _prepare_portrait_like(
-    block_id: str,
+def _prepare_self_introduction(
     db_path: str,
     profile: AppConfig,
     llm: Any,
     *,
     mode: str,
 ) -> dict[str, Any]:
-    prior = load_block_text(block_id, profile)
-    since = last_generated_day(block_id, profile) if mode == "update" else None
-    prompt = _build_portrait_like_prompt(
-        kind=block_id,
+    """Self-introduction: CV + Have + processed letter accents (day-filtered on Update)."""
+    prior = load_block_text("portrait", profile)
+    since = last_generated_day("portrait", profile) if mode == "update" else None
+    accents, strip_tokens = _letter_accents(db_path, since)
+    prompt = _build_self_introduction_prompt(
         prior=prior,
         cv_text=_cv_text(profile),
         have=_skills_have(profile),
-        want=_skills_want(profile),
-        feedback=_feedback_items(db_path, since),
+        accents=accents,
         preserve=(mode == "update"),
     )
-    draft = _run_llm(llm, prompt, profile)
+    try:
+        raw = _run_llm(llm, prompt, profile)
+    except Exception as exc:
+        # ADR-0007: model/system fail → hard-fail cue; do not invent draft text.
+        raise SelfIntroductionPrepareError(
+            _self_introduction_hard_fail_message(mode, str(exc) or type(exc).__name__)
+        ) from exc
+    draft = _enforce_self_introduction_shape(raw, strip_tokens, mode=mode)
+    return {
+        "draft": draft,
+        "committed": prior,
+        "diff_html": render_portrait_diff_html(prior, draft),
+    }
+
+
+def _prepare_reflection(
+    db_path: str,
+    profile: AppConfig,
+    llm: Any,
+    *,
+    mode: str,
+) -> dict[str, Any]:
+    """Reflection: Want + feedback + applied-position analysis → report → visible text.
+
+    ADR-0008: never invent a synthetic interest bucket. All slices empty or
+    invalid (no interest signals) → insufficient/skip (not accept-ready).
+    Unusable model/system result with usable corpus remaining → hard-fail
+    (committed / report / date unchanged).
+    """
+    clear_pending_reflection_report(profile)
+    prior = load_block_text("reflection", profile)
+    since = last_generated_day("reflection", profile) if mode == "update" else None
+    want = _skills_want(profile)
+    feedback = _feedback_items(db_path, since)
+    applied = _applied_position_items(db_path, since)
+    # Interest signals from current corpus slices only (not prior report).
+    # Empty or invalid (no signal) for every slice → Decision 4 insufficient.
+    slice_counts = _interest_counts_from_sources(want, feedback, applied, base=None)
+    if not slice_counts:
+        raise ReflectionInsufficientError(_reflection_insufficient_message())
+    prior_report = load_reflection_report(profile) if mode == "update" else ""
+    if mode == "update":
+        counts = _interest_counts_from_sources(
+            want,
+            feedback,
+            applied,
+            base=_parse_report_counts(prior_report),
+        )
+    else:
+        counts = dict(slice_counts)
+    report = _format_reflection_report(counts)
+    prompt = _build_reflection_prompt(
+        report=prior_report if mode == "update" else report,
+        want=want,
+        feedback=feedback,
+        applied=applied,
+        mode=mode,
+    )
+    if mode == "update":
+        prompt = prompt + "\n\nUPDATED TECHNICAL ANALYSIS REPORT:\n" + report
+    try:
+        notes = _run_llm(llm, prompt, profile)
+    except Exception as exc:
+        # ADR-0008: model/system fail → hard-fail cue; do not invent a bucket.
+        raise ReflectionPrepareError(
+            _reflection_hard_fail_message(mode, str(exc) or type(exc).__name__)
+        ) from exc
+    if not (notes or "").strip():
+        raise ReflectionPrepareError(
+            _reflection_hard_fail_message(
+                mode,
+                "the model returned empty or unusable analysis notes",
+            )
+        )
+    draft = _visible_reflection_from_report(report)
+    if not draft.strip():
+        raise ReflectionPrepareError(
+            _reflection_hard_fail_message(
+                mode,
+                "visible Reflection was empty after report shaping",
+            )
+        )
+    set_pending_reflection_report(profile, report)
     return {
         "draft": draft,
         "committed": prior,
@@ -285,8 +694,10 @@ def prepare(block_id: str, db_path: str, profile: AppConfig, llm: Any, mode: str
     try:
         if block_id.startswith("voice:"):
             return _prepare_voice(block_id, db_path, profile, llm, mode=mode)
-        if block_id in ("portrait", "reflection"):
-            return _prepare_portrait_like(block_id, db_path, profile, llm, mode=mode)
+        if block_id == "portrait":
+            return _prepare_self_introduction(db_path, profile, llm, mode=mode)
+        if block_id == "reflection":
+            return _prepare_reflection(db_path, profile, llm, mode=mode)
         raise ValueError(f"unknown block_id: {block_id}")
     finally:
         lock.release()

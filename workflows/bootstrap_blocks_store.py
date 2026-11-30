@@ -1,10 +1,11 @@
-"""Persistence, chrome, and last-generated dates for ADR-0003 bootstrap blocks."""
+"""Persistence, chrome, and last-generated dates for ADR-0003 / ADR-0006 / ADR-0008 bootstrap blocks."""
 
 from __future__ import annotations
 
 import contextlib
 import json
 import os
+import re
 import tempfile
 import threading
 from datetime import date
@@ -19,9 +20,12 @@ from spejder.workflows.user_portrait import (
 
 UPDATE_HINT = "Generate once first."
 _META_FILENAME = "bootstrap_blocks_meta.json"
+_REFLECTION_REPORT_FILENAME = "reflection_report.txt"
 
 _block_locks: dict[str, threading.Lock] = {}
 _block_locks_guard = threading.Lock()
+# Pending technical report written on Reflection accept (not on Save-alone / decline).
+_pending_reflection_reports: dict[str, str] = {}
 
 
 class BlockBusyError(RuntimeError):
@@ -32,6 +36,73 @@ def _blocks_dir(profile: AppConfig) -> str:
     path = portrait_file_path(profile)
     directory = os.path.dirname(os.path.abspath(path))
     return directory or os.getcwd()
+
+
+def reflection_report_path(profile: AppConfig) -> str:
+    """Sibling text artifact beside other generated block files (not in the database)."""
+    return os.path.join(_blocks_dir(profile), _REFLECTION_REPORT_FILENAME)
+
+
+def load_reflection_report(profile: AppConfig) -> str:
+    path = reflection_report_path(profile)
+    if not path or not os.path.isfile(path):
+        return ""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
+def save_reflection_report(profile: AppConfig, text: str) -> None:
+    path = reflection_report_path(profile)
+    directory = os.path.dirname(os.path.abspath(path))
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(
+        dir=directory or None, prefix=".reflection-report-", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp_path, path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        raise
+
+
+def set_pending_reflection_report(profile: AppConfig, text: str) -> None:
+    """Stage a technical analysis report for the next successful Reflection accept."""
+    _pending_reflection_reports[_blocks_dir(profile)] = text
+
+
+def clear_pending_reflection_report(profile: AppConfig) -> None:
+    _pending_reflection_reports.pop(_blocks_dir(profile), None)
+
+
+def _report_from_visible_reflection(text: str) -> str:
+    """Minimal countable technical report derived from visible interest-area headings.
+
+    ADR-0008: never invent a synthetic ``general`` bucket when headings are absent.
+    Returns empty string when no real interest-area headings are present.
+    """
+    areas: list[str] = []
+    for line in (text or "").splitlines():
+        match = re.match(r"^\s{0,3}#{1,6}\s*(\S.+?)\s*$", line)
+        if match:
+            areas.append(match.group(1).strip())
+    if not areas:
+        return ""
+    lines = ["TECHNICAL ANALYSIS REPORT"]
+    for area in areas:
+        key = area.split()[0].lower() if area else ""
+        if not key:
+            continue
+        lines.append(f"interest_area {key} count=1")
+    if len(lines) == 1:
+        return ""
+    return "\n".join(lines) + "\n"
 
 
 def _block_path(block_id: str, profile: AppConfig) -> str:
@@ -129,6 +200,35 @@ def set_last_generated_day(block_id: str, profile: AppConfig, day: date) -> None
 
 
 def accept_block(block_id: str, profile: AppConfig, text: str) -> None:
+    # Persist exactly what was accepted. Self-introduction shape (headings, scrub,
+    # first-person conversion) runs only in prepare — not here — so committed text
+    # equals the accepted string (ADR-0007 accept / remaining accept semantics).
+    # No separate job-targeted cover-letter artifact is written on this path.
+    if block_id == "reflection":
+        key = _blocks_dir(profile)
+        # Peek first: refused accept must leave pending staged for retry.
+        pending = _pending_reflection_reports.get(key)
+        report = (
+            pending
+            if pending and pending.strip()
+            else _report_from_visible_reflection(text)
+        )
+        # ADR-0008: refuse accept that would invent a synthetic interest bucket
+        # or bump date without a real technical report.
+        if not (report or "").strip():
+            raise ValueError(
+                "Reflection accept requires a real technical report; "
+                "no synthetic interest bucket"
+            )
+        if re.search(r"(?i)interest_area\s+general\b", report):
+            raise ValueError(
+                "Reflection accept refused: synthetic interest bucket general"
+            )
+        _pending_reflection_reports.pop(key, None)
+        save_block_text(block_id, profile, text)
+        set_last_generated_day(block_id, profile, date.today())
+        save_reflection_report(profile, report)
+        return
     save_block_text(block_id, profile, text)
     set_last_generated_day(block_id, profile, date.today())
 

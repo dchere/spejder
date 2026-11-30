@@ -167,11 +167,23 @@
                             if (hint) hint.remove();
                         }
                     } else {
-                        editor.value = data.draft || '';
-                        state.draftPending = true;
+                        const draft = data.draft || '';
+                        editor.value = draft;
+                        // Accept-ready only when a real draft arrived (ADR-0008:
+                        // insufficient/skip must not set draftPending on empty).
+                        state.draftPending = Boolean(draft.trim());
+                        if (!state.draftPending && status) {
+                            status.textContent = data.error
+                                || 'Insufficient corpus — nothing to accept';
+                        }
                         if (diff && diffWrap) {
-                            diff.innerHTML = data.diff_html || '';
-                            diffWrap.classList.remove('hidden');
+                            if (state.draftPending) {
+                                diff.innerHTML = data.diff_html || '';
+                                diffWrap.classList.remove('hidden');
+                            } else {
+                                diff.innerHTML = '';
+                                diffWrap.classList.add('hidden');
+                            }
                         }
                     }
                     updatePortraitStatus();

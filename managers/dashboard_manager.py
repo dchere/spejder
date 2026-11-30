@@ -271,7 +271,7 @@ def _render_html_dashboard(
     if runtime_profile is not None:
         portrait_text = load_portrait(portrait_file_path(runtime_profile))
         block_specs = [
-            ("portrait", "Who I am (Portrait)"),
+            ("portrait", "Self-introduction"),
             ("reflection", "Reflection"),
         ]
         for lang in configured_voice_languages(runtime_profile):
