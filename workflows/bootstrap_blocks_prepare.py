@@ -283,24 +283,13 @@ def _word_bound_scrub_token(text: str, token: str) -> str:
 def _translate_letter_to_english(letter: str, profile: AppConfig) -> str:
     """Configured source languages → English; otherwise treat as English (keep text).
 
-    Translate per line and rejoin so ``normalize_translation_text`` (which flattens
-    whitespace) cannot collapse the whole letter into one undedupeable line.
+    One language decision + translate on the whole letter (Marian may chunk after
+    source is known inside the helper). Do not LID or translate per line.
     """
     raw = letter or ""
     if not raw.strip():
         return ""
-    lines = raw.splitlines()
-    if len(lines) <= 1:
-        return translate_text_to_english_if_needed(raw, runtime_profile=profile)
-    translated: list[str] = []
-    for line in lines:
-        if not line.strip():
-            translated.append("")
-            continue
-        translated.append(
-            translate_text_to_english_if_needed(line, runtime_profile=profile)
-        )
-    return "\n".join(translated)
+    return translate_text_to_english_if_needed(raw, runtime_profile=profile)
 
 
 def _merge_units(text: str) -> list[str]:

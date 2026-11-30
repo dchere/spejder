@@ -330,6 +330,90 @@ PREP_ROLE = "Lead"
 PREP_CONTACT = "prep-contact@example-prep.test"
 PREP_EMPLOYER = "PrepEmployerCo"
 
+# S3 Conflict (keep-original): distinct letters kept into merge as English path.
+KEEP_EN_MARKER = "KEEP_ORIGINAL_EN_MARKER"
+KEEP_UK_MARKER = "KEEP_ORIGINAL_UK_MARKER"
+KEEP_LOWCONF_MARKER = "KEEP_ORIGINAL_LOWCONF_MARKER"
+KEEP_EN_LETTER = (
+    f"I delivered multi-region failover {KEEP_EN_MARKER}.\n"
+    f"Email {PREP_CONTACT}."
+)
+KEEP_UK_LETTER = (
+    f"Я побудував розподілені системи {KEEP_UK_MARKER}.\n"
+    f"Email {PREP_CONTACT}."
+)
+KEEP_LOWCONF_LETTER = (
+    f"Jeg arbejdede med observability {KEEP_LOWCONF_MARKER}.\n"
+    f"Email {PREP_CONTACT}."
+)
+# Other letter that still translates (row: "other letters may still translate").
+KEEP_SIBLING_DA_RAW = "Jeg automatiserede release-tog KEEP_SIBLING_DA_MARKER"
+KEEP_SIBLING_DA_EN = "I automated the release train KEEP_SIBLING_EN_MARKER"
+
+# S3 Conflict (mixed-within-letter): one letter mixes configured-source + English lines.
+MIXED_DA_LINE = "Jeg bygger skalérbare APIer MIXED_DA_MARKER"
+MIXED_DA_EN = "I build scalable APIs MIXED_EN_FROM_DA"
+MIXED_EN_LINE = (
+    "I also shipped the billing cutover MIXED_EN_LINE_MARKER with care."
+)
+MIXED_WITHIN_LETTER = (
+    f"{MIXED_DA_LINE}\n"
+    f"{MIXED_EN_LINE}\n"
+    f"Email {PREP_CONTACT}."
+)
+
+
+def _patch_content_aware_detector(default_lang: str = "en", default_conf: float = 0.95):
+    """FastText-like: DA/UK markers and low-conf / mixed whole-letter cues."""
+
+    def _predict(sample, k=1):
+        del k
+        text = str(sample or "").replace("\n", " ")
+        if KEEP_LOWCONF_MARKER in text:
+            return (["__label__da"], [0.3])
+        if KEEP_UK_MARKER in text or "Я " in text:
+            return (["__label__uk"], [0.95])
+        if KEEP_EN_MARKER in text and "Jeg " not in text and "MIXED_DA" not in text:
+            return (["__label__en"], [0.95])
+        # Whole mixed letter (both markers) → configured source at threshold.
+        if "MIXED_DA_MARKER" in text and "MIXED_EN_LINE_MARKER" in text:
+            return (["__label__da"], [0.95])
+        if "MIXED_DA_MARKER" in text or "Jeg " in text or "UNIQUE_DA_MARKER" in text:
+            return (["__label__da"], [0.95])
+        if "MIXED_EN_LINE_MARKER" in text:
+            return (["__label__en"], [0.95])
+        return ([f"__label__{default_lang}"], [default_conf])
+
+    detector = MagicMock()
+    detector.predict.side_effect = _predict
+    return patch(
+        "spejder.managers.language_manager.detection._get_language_checker_detector",
+        return_value=detector,
+    )
+
+
+def _start_translate_patches(fake_translate):
+    """Patch translate at language_manager and prepare import site if present."""
+    import spejder.workflows.bootstrap_blocks_prepare as prep_mod
+
+    patchers = [
+        patch(
+            "spejder.managers.language_manager.text_translation.translate_text_to_english_if_needed",
+            side_effect=fake_translate,
+        ),
+    ]
+    if hasattr(prep_mod, "translate_text_to_english_if_needed"):
+        patchers.append(
+            patch.object(
+                prep_mod,
+                "translate_text_to_english_if_needed",
+                side_effect=fake_translate,
+            )
+        )
+    for p in patchers:
+        p.start()
+    return patchers
+
 
 class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
     def test_adr0006_s3_success_prefer_p_strip_q_e_c_r_on_copy(self):
@@ -381,7 +465,7 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
         self.assertNotIn(ROLE_STRING_R, copy_text)
 
     def test_adr0006_s3_success_translate_merge_scrub_meta_cover_feed(self):
-        """ADR-0006 S3 Success: translate per letter → merge meta-cover → scrub; EN free prose."""
+        """ADR-0006 S3 Success: whole-letter translate → merge meta-cover → scrub; EN free prose."""
         profile = self._profile("da")
         bp = _bootstrap()
         when = datetime(2026, 5, 10, 12, 0, tzinfo=timezone.utc)
@@ -397,19 +481,15 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
         en_b = _insert_applied(
             self.db_path, "https://example.com/s3-prep-en-b", company="PrepEnBCo"
         )
+        da_letter = (
+            f"{OPENING_LINE}\n{STOCK_PHRASE}\n{DA_UNIQUE_RAW}\n"
+            f"Dear Hiring Manager at {PREP_EMPLOYER},\n"
+            f"Email {PREP_CONTACT}.\n"
+            f"I am applying for {PREP_ROLE}. My leadership is strong."
+        )
         # Mixed languages; shared stock phrase; unique constructions; role/contact/employer;
         # "leadership" must survive scrub of role token "Lead" without mid-word holes.
-        _force_cover_letter(
-            self.db_path,
-            da_job,
-            (
-                f"{OPENING_LINE}\n{STOCK_PHRASE}\n{DA_UNIQUE_RAW}\n"
-                f"Dear Hiring Manager at {PREP_EMPLOYER},\n"
-                f"Email {PREP_CONTACT}.\n"
-                f"I am applying for {PREP_ROLE}. My leadership is strong."
-            ),
-            when,
-        )
+        _force_cover_letter(self.db_path, da_job, da_letter, when)
         _force_cover_letter(
             self.db_path,
             en_a,
@@ -433,9 +513,12 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
             when,
         )
 
+        translate_calls: list[str] = []
+
         def _fake_translate(text, runtime_profile=None, translation_cache=None, **_kwargs):
             del runtime_profile, translation_cache
             body = text or ""
+            translate_calls.append(body)
             if "UNIQUE_DA_MARKER" in body:
                 return (
                     body.replace(DA_UNIQUE_RAW, DA_UNIQUE_EN).replace(
@@ -459,30 +542,16 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
 
         llm = MagicMock()
         llm.generate.side_effect = _generate
-        import spejder.workflows.bootstrap_blocks_prepare as prep_mod
-
-        patchers = [
-            _patch_confident_detector("da", 0.95),
-            patch(
-                "spejder.managers.language_manager.text_translation.translate_text_to_english_if_needed",
-                side_effect=_fake_translate,
-            ),
-        ]
-        if hasattr(prep_mod, "translate_text_to_english_if_needed"):
-            patchers.append(
-                patch.object(
-                    prep_mod,
-                    "translate_text_to_english_if_needed",
-                    side_effect=_fake_translate,
-                )
-            )
-        for p in patchers:
-            p.start()
+        # Content-aware LID: whole DA letter → da; English letters stay English.
+        detector_p = _patch_content_aware_detector()
+        detector_p.start()
+        patchers = _start_translate_patches(_fake_translate)
         try:
             result = bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
         finally:
             for p in reversed(patchers):
                 p.stop()
+            detector_p.stop()
 
         prompt = self._prompt(llm)
         self.assertIn(
@@ -492,7 +561,28 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
         )
         accent_feed = prompt.split("PROCESSED LETTER ACCENTS:\n", 1)[1]
 
-        # Translate-per-letter first (configured source → English; English stays).
+        # Whole-letter translate first (configured source → English; English stays).
+        self.assertTrue(
+            any(
+                "UNIQUE_DA_MARKER" in call
+                and OPENING_LINE in call
+                and STOCK_PHRASE in call
+                for call in translate_calls
+            ),
+            msg=(
+                "ADR-0006 S3 Success: Prep translates each whole configured-source-language "
+                "letter into English first (one language decision / translate unit per letter, "
+                "not per line)"
+            ),
+        )
+        self.assertTrue(
+            any(
+                UNIQUE_A in call and "UNIQUE_DA_MARKER" not in call
+                for call in translate_calls
+            )
+            or UNIQUE_A in accent_feed,
+            msg="ADR-0006 S3 Success: English letters stay English into the merge",
+        )
         self.assertIn(
             "UNIQUE_EN_FROM_DA",
             accent_feed,
@@ -572,7 +662,20 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
         bp.accept_block(SI_BLOCK, profile, draft)
         text = bp.load_block_text(SI_BLOCK, profile)
         self.assertRegex(text, r"(?i)\bI\b", msg="ADR-0006 S3 Success: accepted draft first-person")
-        self.assertRegex(text, r"[A-Za-z]{3,}", msg="ADR-0006 S3 Success: accepted draft English prose")
+        # Stronger than bare [A-Za-z]{3,}: English free-prose shape (first person + structure).
+        self.assertRegex(
+            text,
+            r"(?is)\bI\b.+\b(the|and|to|of|my|with|across|teams?|leadership|platform|engineers?)\b",
+            msg=(
+                "ADR-0006 S3 Success: accepted draft English first-person free prose "
+                "(not delimiter dump / endless opening repeat)"
+            ),
+        )
+        self.assertNotIn(
+            "UNIQUE_DA_MARKER",
+            text,
+            msg="ADR-0006 S3 Success: accepted draft must not retain configured-source markers",
+        )
         self.assertNotRegex(
             text,
             r"(?s)\S.+\n\n---\n\n\S",
@@ -582,6 +685,250 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
             len(re.findall(re.escape(OPENING_LINE), text)),
             1,
             msg="ADR-0006 S3 Success: accepted draft must not endlessly repeat one opening line",
+        )
+
+    def test_adr0006_s3_conflict_keep_original_into_merge(self):
+        """ADR-0006 S3 Conflict (keep-original): EN / not-configured / low-conf kept; merge+scrub; EN prose."""
+        from spejder.managers.language_manager.detection import (
+            translation_source_language,
+        )
+
+        profile = self._profile("da")  # only Danish configured as translation source
+        bp = _bootstrap()
+        when = datetime(2026, 5, 10, 12, 0, tzinfo=timezone.utc)
+
+        en_job = _insert_applied(
+            self.db_path, "https://example.com/s3-keep-en", company="KeepEnCo"
+        )
+        uk_job = _insert_applied(
+            self.db_path, "https://example.com/s3-keep-uk", company="KeepUkCo"
+        )
+        low_job = _insert_applied(
+            self.db_path, "https://example.com/s3-keep-low", company="KeepLowCo"
+        )
+        sibling = _insert_applied(
+            self.db_path, "https://example.com/s3-keep-sibling", company="KeepSibCo"
+        )
+        _force_cover_letter(self.db_path, en_job, KEEP_EN_LETTER, when)
+        _force_cover_letter(self.db_path, uk_job, KEEP_UK_LETTER, when)
+        _force_cover_letter(self.db_path, low_job, KEEP_LOWCONF_LETTER, when)
+        _force_cover_letter(
+            self.db_path,
+            sibling,
+            (
+                f"{KEEP_SIBLING_DA_RAW}\n"
+                f"Email {PREP_CONTACT}.\n"
+                f"I am applying for {PREP_ROLE}."
+            ),
+            when,
+        )
+
+        translate_calls: list[str] = []
+
+        def _fake_translate(text, runtime_profile=None, translation_cache=None, **_kwargs):
+            del translation_cache
+            body = text or ""
+            translate_calls.append(body)
+            source = translation_source_language(
+                " ".join(body.split()),
+                runtime_profile=runtime_profile,
+            )
+            if source is None:
+                return body  # keep-original / treat-as-English path
+            # Force-translate path for configured source at threshold.
+            out = body
+            if "KEEP_SIBLING_DA_MARKER" in out:
+                out = out.replace(KEEP_SIBLING_DA_RAW, KEEP_SIBLING_DA_EN)
+            if KEEP_EN_MARKER in out or KEEP_UK_MARKER in out or KEEP_LOWCONF_MARKER in out:
+                # Would wrongly rewrite kept letters if force-translated.
+                out = f"FORCE_TRANSLATED({out})"
+            return out
+
+        def _generate(prompt, max_tokens=0, **_kwargs):
+            del max_tokens, _kwargs
+            if "PROCESSED LETTER ACCENTS:" in prompt:
+                accent = prompt.split("PROCESSED LETTER ACCENTS:\n", 1)[1]
+                return f"I bring cross-team reliability. {accent}"
+            return "I bring cross-team reliability across products."
+
+        llm = MagicMock()
+        llm.generate.side_effect = _generate
+        detector_p = _patch_content_aware_detector()
+        detector_p.start()
+        patchers = _start_translate_patches(_fake_translate)
+        try:
+            result = bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
+        finally:
+            for p in reversed(patchers):
+                p.stop()
+            detector_p.stop()
+
+        prompt = self._prompt(llm)
+        self.assertIn("PROCESSED LETTER ACCENTS:", prompt)
+        accent_feed = prompt.split("PROCESSED LETTER ACCENTS:\n", 1)[1]
+
+        # Kept into merge as English path (not force-translated, not dropped).
+        for marker in (KEEP_EN_MARKER, KEEP_UK_MARKER, KEEP_LOWCONF_MARKER):
+            self.assertIn(
+                marker,
+                accent_feed,
+                msg=(
+                    "ADR-0006 S3 Conflict (keep-original): that letter’s original text "
+                    f"is kept into the merge as the English path ({marker})"
+                ),
+            )
+            self.assertNotIn(
+                f"FORCE_TRANSLATED(",
+                accent_feed,
+                msg=(
+                    "ADR-0006 S3 Conflict (keep-original): not force-translated "
+                    f"({marker})"
+                ),
+            )
+        # Sibling still translates; merge + scrub still run.
+        self.assertIn(
+            "KEEP_SIBLING_EN_MARKER",
+            accent_feed,
+            msg="ADR-0006 S3 Conflict (keep-original): other letters may still translate",
+        )
+        self.assertNotIn("KEEP_SIBLING_DA_MARKER", accent_feed)
+        self.assertNotIn(
+            PREP_CONTACT,
+            accent_feed,
+            msg="ADR-0006 S3 Conflict (keep-original): merge and scrub still run",
+        )
+
+        draft = result["draft"]
+        bp.accept_block(SI_BLOCK, profile, draft)
+        text = bp.load_block_text(SI_BLOCK, profile)
+        self.assertRegex(
+            text,
+            r"(?i)\bI\b",
+            msg="ADR-0006 S3 Conflict (keep-original): accepted draft first-person",
+        )
+        self.assertRegex(
+            text,
+            r"(?is)\bI\b.+\b(the|and|to|of|my|with|across|reliability|products?|teams?)\b",
+            msg=(
+                "ADR-0006 S3 Conflict (keep-original): accepted draft English "
+                "first-person free prose"
+            ),
+        )
+
+    def test_adr0006_s3_conflict_mixed_within_letter_whole_letter_translate(self):
+        """ADR-0006 S3 Conflict (mixed-within-letter): whole-letter unit; no mixed keep/translate."""
+        from spejder.managers.language_manager.detection import (
+            translation_source_language,
+        )
+
+        profile = self._profile("da")
+        bp = _bootstrap()
+        when = datetime(2026, 5, 10, 12, 0, tzinfo=timezone.utc)
+        mixed_job = _insert_applied(
+            self.db_path, "https://example.com/s3-mixed-within", company="MixedWithinCo"
+        )
+        _force_cover_letter(self.db_path, mixed_job, MIXED_WITHIN_LETTER, when)
+
+        translate_calls: list[str] = []
+
+        def _fake_translate(text, runtime_profile=None, translation_cache=None, **_kwargs):
+            del translation_cache
+            body = text or ""
+            translate_calls.append(body)
+            source = translation_source_language(
+                " ".join(body.split()),
+                runtime_profile=runtime_profile,
+            )
+            if source is None:
+                return body  # keep-original / treat-as-English path
+            out = body
+            if "MIXED_DA_MARKER" in out:
+                out = out.replace(MIXED_DA_LINE, MIXED_DA_EN)
+            return out
+
+        def _generate(prompt, max_tokens=0, **_kwargs):
+            del max_tokens, _kwargs
+            if "PROCESSED LETTER ACCENTS:" in prompt:
+                accent = prompt.split("PROCESSED LETTER ACCENTS:\n", 1)[1]
+                return f"I integrate platform work end to end. {accent}"
+            return "I integrate platform work end to end."
+
+        llm = MagicMock()
+        llm.generate.side_effect = _generate
+        detector_p = _patch_content_aware_detector()
+        detector_p.start()
+        patchers = _start_translate_patches(_fake_translate)
+        try:
+            result = bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
+        finally:
+            for p in reversed(patchers):
+                p.stop()
+            detector_p.stop()
+
+        prompt = self._prompt(llm)
+        self.assertIn("PROCESSED LETTER ACCENTS:", prompt)
+        accent_feed = prompt.split("PROCESSED LETTER ACCENTS:\n", 1)[1]
+
+        # Then: processed accent feed contains none of that letter’s original
+        # configured-source-language markers.
+        self.assertNotIn(
+            "MIXED_DA_MARKER",
+            accent_feed,
+            msg=(
+                "ADR-0006 S3 Conflict (mixed-within-letter): After Generate or Update accept, "
+                "the processed accent feed for that letter contains none of that letter’s "
+                "original configured-source-language markers"
+            ),
+        )
+        self.assertIn("MIXED_EN_FROM_DA", accent_feed)
+
+        # Whole-letter decision: one translate unit with both DA and EN lines together.
+        whole_letter_calls = [
+            c
+            for c in translate_calls
+            if "MIXED_DA_MARKER" in c and "MIXED_EN_LINE_MARKER" in c
+        ]
+        self.assertTrue(
+            whole_letter_calls,
+            msg=(
+                "ADR-0006 S3 Conflict (mixed-within-letter): that letter’s English lines "
+                "were not handled via the keep-original / treat-as-English path while only "
+                "its configured-source lines were translated (no mixed translate-some / "
+                "keep-other treatment of that same letter) — whole letter must be one "
+                "translate unit"
+            ),
+        )
+
+        # Explicit mixed-treatment guard (per-line LID symptom).
+        da_only_calls = [
+            c
+            for c in translate_calls
+            if "MIXED_DA_MARKER" in c and "MIXED_EN_LINE_MARKER" not in c
+        ]
+        en_only_calls = [
+            c
+            for c in translate_calls
+            if "MIXED_EN_LINE_MARKER" in c and "MIXED_DA_MARKER" not in c
+        ]
+        self.assertFalse(
+            bool(da_only_calls) and bool(en_only_calls),
+            msg=(
+                "ADR-0006 S3 Conflict (mixed-within-letter): no mixed translate-some / "
+                "keep-other treatment of that same letter"
+            ),
+        )
+
+        draft = result["draft"]
+        bp.accept_block(SI_BLOCK, profile, draft)
+        text = bp.load_block_text(SI_BLOCK, profile)
+        self.assertNotIn("MIXED_DA_MARKER", text)
+        self.assertRegex(
+            text,
+            r"(?is)\bI\b.+\b(the|and|to|of|my|with|platform|end)\b",
+            msg=(
+                "ADR-0006 S3 Conflict (mixed-within-letter): accepted draft English "
+                "first-person free prose"
+            ),
         )
 
     def test_adr0006_s3_failure_prep_empties_usable_letters_hard_refuse(self):
