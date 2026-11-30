@@ -1,5 +1,8 @@
 """ADR-0007 use-case tests: Self-introduction hard fail vs input-slice skip; no filler.
 
+S1: hard fail vs slice skip; no invented prose.
+S2: oversized accent feed vs model context (hard-bound / mine / drop; fit refuse cues).
+
 Supersedes ADR-0006 S2 scenario tests (removed from
 `test_adr0006_self_introduction_and_reflection.py`).
 
@@ -42,6 +45,17 @@ CONTACT_C = "contact-c@example-c.test"
 RAW_LETTER_ONLY = "RAW_LETTER_BODY_ONLY_MARKER"
 ACCENT_ON_OR_AFTER = "ACCENT_ON_OR_AFTER_MARKER"
 ACCENT_BEFORE = "ACCENT_BEFORE_D_MARKER"
+CV_FULL_MARKER = "CV_FULL_CONTENT_MARKER_S2"
+HAVE_SKILL_MARKER = "have_skill_marker_s2"
+# Near-full letter body marker that must not survive wholesale after mine/hard-bound/drop.
+OVERSIZE_ACCENT_BALLOON = "OVERSIZE_ACCENT_BALLOON_BODY_MARKER"
+WANT_EXCLUDED = "want_skill_excluded_s2"
+FEEDBACK_EXCLUDED = "SI_S2_FEEDBACK_EXCLUDED_MARKER"
+
+
+def _approx_prompt_tokens(text: str) -> int:
+    """Whitespace token count — coarse stand-in for context-window fit in tests."""
+    return max(1, len((text or "").split()))
 
 
 def _bootstrap():
@@ -167,9 +181,24 @@ class _Adr0007Case(unittest.TestCase):
     def tearDown(self):
         self._tmpdir.cleanup()
 
-    def _profile(self, *langs: str) -> AppConfig:
+    def _profile(
+        self,
+        *langs: str,
+        n_ctx: int | None = None,
+        portrait_max_tokens: int | None = None,
+        user_skills: list[str] | None = None,
+        want: list[str] | None = None,
+    ) -> AppConfig:
         profile = _profile_with_langs(*langs, portrait_path=self.portrait_path)
         profile.default_cv_path = self.cv_path
+        if n_ctx is not None:
+            profile.n_ctx = int(n_ctx)
+        if portrait_max_tokens is not None:
+            profile.portrait_max_tokens = int(portrait_max_tokens)
+        if user_skills is not None:
+            profile.user_skills = list(user_skills)
+        if want is not None:
+            profile.missing_skills_suggestions = list(want)
         return profile
 
     def _prompt(self, llm: MagicMock) -> str:
@@ -178,6 +207,52 @@ class _Adr0007Case(unittest.TestCase):
         if args:
             return str(args[0])
         return str(kwargs.get("prompt", ""))
+
+    def _final_write_prompt(self, llm: MagicMock) -> str:
+        """Last llm.generate prompt — final Self-introduction write (after any mine calls)."""
+        self.assertTrue(llm.generate.called, "ADR-0007: expected an LLM call")
+        args, kwargs = llm.generate.call_args
+        if args:
+            return str(args[0])
+        return str(kwargs.get("prompt", ""))
+
+    def _assert_prompt_fits_context(self, prompt: str, profile: AppConfig) -> None:
+        budget = max(256, int(profile.portrait_max_tokens))
+        used = _approx_prompt_tokens(prompt) + budget
+        self.assertLessEqual(
+            used,
+            int(profile.n_ctx),
+            msg=(
+                "ADR-0007 S2: final Self-introduction write must fit n_ctx "
+                f"with room for completion (used≈{used}, n_ctx={profile.n_ctx})"
+            ),
+        )
+
+    def _seed_large_accent_prep_feed(
+        self, *, letter_count: int = 8, balloon_words: int = 400
+    ) -> int:
+        """Seed many near-full cover letters; return total raw letter body chars."""
+        total_chars = 0
+        balloon = " ".join(
+            f"{OVERSIZE_ACCENT_BALLOON}_{i}" for i in range(balloon_words)
+        )
+        when = datetime(2026, 5, 10, 12, 0, tzinfo=timezone.utc)
+        for i in range(letter_count):
+            job = _insert_applied(
+                self.db_path,
+                f"https://example.com/s2-balloon-{i}",
+                company=f"BalloonCo{i}",
+            )
+            body = (
+                f"Dear Hiring Manager at {EMPLOYER_E},\n"
+                f"{RAW_LETTER_ONLY} letter-{i}\n"
+                f"I am {CONFLICT_CLAIM_Q} applying for {ROLE_STRING_R}. "
+                f"Email {CONTACT_C}.\n"
+                f"{balloon}\n"
+            )
+            total_chars += len(body)
+            _force_cover_letter(self.db_path, job, body, when)
+        return total_chars
 
     def _seed_si_corpus_with_accents_and_excluded(
         self, profile: AppConfig, d: date
@@ -482,6 +557,201 @@ class Adr0007S1SelfIntroductionHardFailVsSliceSkipTest(_Adr0007Case):
         self.assertRegex(str(ctx.exception).lower(), r"busy|conflict|in progress|locked")
         other = bp.prepare_generate("reflection", self.db_path, profile, _mock_llm("Ref ok"))
         self.assertIn("draft", other)
+
+
+# ---------------------------------------------------------------------------
+# S2 — Self-introduction Update vs Generate: oversized accent feed vs model context
+# ---------------------------------------------------------------------------
+
+
+class Adr0007S2SelfIntroductionContextFitTest(_Adr0007Case):
+    def test_adr0007_s2_success_large_accents_hard_bound_mine_drop_write_fits(self):
+        """ADR-0007 S2 Success: large accents hard-bound/mined/dropped; full CV+Have write fits."""
+        bp = _bootstrap()
+        d = date(2026, 5, 10)
+        # Tight window so an unbounded accent feed cannot fit with completion room.
+        profile = self._profile(
+            "da",
+            n_ctx=768,
+            portrait_max_tokens=256,
+            user_skills=["python", HAVE_SKILL_MARKER, PERSON_TRUTH_P],
+            want=[WANT_EXCLUDED],
+        )
+        n_ctx_before = int(profile.n_ctx)
+        _write(
+            self.cv_path,
+            f"Senior Python engineer. {CV_FULL_MARKER} {PERSON_TRUTH_P} collaborates on APIs.",
+        )
+        _write(self.portrait_path, "Prior self-introduction")
+        bp.set_last_generated_day(SI_BLOCK, profile, d)
+        bp.save_block_text("reflection", profile, "Reflection stays")
+        bp.save_block_text("voice:da", profile, "Voice stays")
+        raw_accent_chars = self._seed_large_accent_prep_feed(
+            letter_count=8, balloon_words=400
+        )
+        fb = _insert_applied(self.db_path, "https://example.com/s2-fb", company="FbCo")
+        set_job_interview_stopped(self.db_path, fb, True)
+        set_job_company_feedback(self.db_path, fb, FEEDBACK_EXCLUDED)
+        _set_job_updated_at(
+            self.db_path, fb, datetime(2026, 5, 10, 16, 0, tzinfo=timezone.utc)
+        )
+        self.assertGreater(
+            raw_accent_chars,
+            8_000,
+            msg="ADR-0007 S2: fixture must create a dominating accent prep feed",
+        )
+
+        llm = _mock_llm("Accepted after accent fit")
+        result = bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
+        # Hard-bound before final write, and mine when the feed is large.
+        # Soft note (ADR-allowed) must name that hybrid — drop-only without
+        # hard-bound/mine must not pass (accents absent alone is not enough).
+        soft_note = " ".join(
+            str(result.get(key) or "")
+            for key in ("soft_note", "note", "status", "fit_note", "message")
+        )
+        self.assertRegex(
+            soft_note.lower(),
+            r"hard[-\s]?bound|hardbound",
+            msg=(
+                "ADR-0007 S2 Success: accent feed must be hard-bounded before "
+                "the final write (drop-only without hard-bound fails)"
+            ),
+        )
+        self.assertRegex(
+            soft_note.lower(),
+            r"\bmined\b|\bmine\b",
+            msg=(
+                "ADR-0007 S2 Success: large accent feed must be mined "
+                "(drop-only / hard-bound-without-mine fails)"
+            ),
+        )
+        prompt = self._final_write_prompt(llm)
+        self._assert_prompt_fits_context(prompt, profile)
+        self.assertIn(CV_FULL_MARKER, prompt)
+        self.assertIn("Senior Python engineer", prompt)
+        self.assertIn(HAVE_SKILL_MARKER, prompt.lower())
+        self.assertIn("python", prompt.lower())
+        # After hard-bound (+ mine) and drop-if-still-oversize, near-full
+        # balloon bodies must not remain as the write corpus.
+        if "PROCESSED LETTER ACCENTS:" in prompt:
+            accent_body = prompt.split("PROCESSED LETTER ACCENTS:\n", 1)[1]
+            self.assertLess(
+                len(accent_body),
+                raw_accent_chars // 4,
+                msg=(
+                    "ADR-0007 S2 Success: accent section after hard-bound/mine "
+                    "must not keep near-full letter bodies"
+                ),
+            )
+        balloon_hits = prompt.count(OVERSIZE_ACCENT_BALLOON)
+        self.assertLess(
+            balloon_hits,
+            80,
+            msg=(
+                "ADR-0007 S2 Success: oversize accent balloon must not pass "
+                "wholesale into the final write"
+            ),
+        )
+        self.assertNotIn(WANT_EXCLUDED, prompt.lower())
+        self.assertNotIn(FEEDBACK_EXCLUDED, prompt)
+        self.assertNotIn(RAW_LETTER_ONLY, prompt)
+        self.assertIn("diff-line", result["diff_html"])
+        self.assertNotIn(KNOWN_FILLER_SUCCESS_PROSE, result["draft"])
+
+        bp.accept_block(SI_BLOCK, profile, "Accepted after accent fit")
+        self.assertEqual(bp.load_block_text(SI_BLOCK, profile), "Accepted after accent fit")
+        self.assertGreater(bp.last_generated_day(SI_BLOCK, profile), d)
+        _assert_no_filler_shown_or_saved(self, bp, profile, result["draft"])
+        self.assertEqual(int(profile.n_ctx), n_ctx_before)
+        self.assertEqual(bp.load_block_text("reflection", profile), "Reflection stays")
+        self.assertEqual(bp.load_block_text("voice:da", profile), "Voice stays")
+
+    def test_adr0007_s2_failure_cv_empty_refuse_letter_history_or_n_ctx_no_shorten_cv(self):
+        """ADR-0007 S2 Failure: accents at zero, CV empty, Have won't fit → refuse; letter-history/n_ctx cues; no shorten-CV."""
+        bp = _bootstrap()
+        profile = self._profile(
+            "da",
+            n_ctx=512,
+            portrait_max_tokens=256,
+            # Have alone overflows a tiny context once accents are gone and CV is empty.
+            user_skills=[
+                f"have_bulk_skill_{i}_" + ("x" * 48) for i in range(400)
+            ],
+            want=[WANT_EXCLUDED],
+        )
+        n_ctx_before = int(profile.n_ctx)
+        _write(self.cv_path, "")
+        # Accents already empty/invalid as a slice (bounded to zero).
+        self._seed_excluded_sources_without_accents(date(2026, 5, 10))
+        self.assertEqual(bp.load_block_text(SI_BLOCK, profile), "")
+        self.assertIsNone(bp.last_generated_day(SI_BLOCK, profile))
+
+        llm = _mock_llm("Should not persist")
+        with self.assertRaises(Exception) as ctx:
+            bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
+        err = str(ctx.exception).lower()
+        self.assertEqual(bp.load_block_text(SI_BLOCK, profile), "")
+        self.assertIsNone(bp.last_generated_day(SI_BLOCK, profile))
+        # Then: reduce letter history and/or raise n_ctx in profile settings.
+        # Bare "context window" / opaque overflow without those cues must fail.
+        self.assertRegex(
+            err,
+            r"letter history|n_ctx",
+            msg=(
+                "ADR-0007 S2 Failure (CV empty): error must suggest reduce "
+                "letter history used for accents and/or raise n_ctx "
+                "(bare context-overflow wording is not enough)"
+            ),
+        )
+        self.assertNotRegex(
+            err,
+            r"shorten\s+(the\s+)?cv|shorten\s+your\s+cv",
+            msg="ADR-0007 S2 Failure (CV empty): error must NOT suggest shorten CV",
+        )
+        self.assertEqual(int(profile.n_ctx), n_ctx_before)
+        self.assertNotEqual(bp.load_block_text(SI_BLOCK, profile), KNOWN_FILLER_SUCCESS_PROSE)
+        self.assertNotIn(KNOWN_FILLER_SUCCESS_PROSE, err)
+
+    def test_adr0007_s2_failure_cv_leftover_bulk_refuse_shorten_cv(self):
+        """ADR-0007 S2 Failure: accents at zero, CV leftover bulk won't fit → refuse; shorten-CV cue."""
+        bp = _bootstrap()
+        d = date(2026, 5, 10)
+        profile = self._profile(
+            "da",
+            n_ctx=512,
+            portrait_max_tokens=256,
+            user_skills=["python", HAVE_SKILL_MARKER],
+            want=[WANT_EXCLUDED],
+        )
+        n_ctx_before = int(profile.n_ctx)
+        huge_cv = (
+            f"Senior engineer. {CV_FULL_MARKER}\n"
+            + "\n".join(f"CV_BULK_LINE_{i} " + ("y" * 64) for i in range(500))
+        )
+        _write(self.cv_path, huge_cv)
+        _write(self.portrait_path, "Saved self-introduction before refuse")
+        bp.set_last_generated_day(SI_BLOCK, profile, d)
+        # Accents already empty/invalid as a slice (bounded to zero).
+        self._seed_excluded_sources_without_accents(d)
+
+        llm = _mock_llm("Should not persist")
+        with self.assertRaises(Exception) as ctx:
+            bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
+        err = str(ctx.exception).lower()
+        self.assertEqual(
+            bp.load_block_text(SI_BLOCK, profile), "Saved self-introduction before refuse"
+        )
+        self.assertEqual(bp.last_generated_day(SI_BLOCK, profile), d)
+        self.assertRegex(
+            err,
+            r"shorten\s+(the\s+)?cv|shorten\s+your\s+cv",
+            msg="ADR-0007 S2 Failure (CV leftover bulk): error must suggest shorten CV",
+        )
+        self.assertEqual(int(profile.n_ctx), n_ctx_before)
+        self.assertNotEqual(bp.load_block_text(SI_BLOCK, profile), KNOWN_FILLER_SUCCESS_PROSE)
+        self.assertNotIn(KNOWN_FILLER_SUCCESS_PROSE, err)
+        self.assertNotIn(KNOWN_FILLER_SUCCESS_PROSE, bp.load_block_text(SI_BLOCK, profile))
 
 
 if __name__ == "__main__":

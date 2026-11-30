@@ -16,6 +16,12 @@ from spejder.managers.language_manager.translation_config import (
 )
 from spejder.managers.language_manager.utils import _language_checker_threshold
 from spejder.parsers.cv_parser import load_cv_text
+from spejder.workflows.bootstrap_blocks_si_context_fit import (
+    context_fit_refuse_message,
+    fit_self_introduction_accents,
+    looks_like_context_overflow,
+    prompt_fits_context,
+)
 from spejder.workflows.bootstrap_blocks_store import (
     BlockBusyError,
     clear_pending_reflection_report,
@@ -590,26 +596,85 @@ def _prepare_self_introduction(
     prior = load_block_text("portrait", profile)
     since = last_generated_day("portrait", profile) if mode == "update" else None
     accents, strip_tokens = _letter_accents(db_path, since)
+    cv_text = _cv_text(profile)
+    have = _skills_have(profile)
+    preserve = mode == "update"
+    accents, soft_note = fit_self_introduction_accents(
+        accents=accents,
+        prior=prior,
+        cv_text=cv_text,
+        have=have,
+        preserve=preserve,
+        profile=profile,
+        mode=mode,
+        build_prompt=_build_self_introduction_prompt,
+        prepare_error=SelfIntroductionPrepareError,
+    )
     prompt = _build_self_introduction_prompt(
         prior=prior,
-        cv_text=_cv_text(profile),
-        have=_skills_have(profile),
+        cv_text=cv_text,
+        have=have,
         accents=accents,
-        preserve=(mode == "update"),
+        preserve=preserve,
     )
     try:
         raw = _run_llm(llm, prompt, profile)
     except Exception as exc:
-        # ADR-0007: model/system fail → hard-fail cue; do not invent draft text.
-        raise SelfIntroductionPrepareError(
-            _self_introduction_hard_fail_message(mode, str(exc) or type(exc).__name__)
-        ) from exc
+        leftover_prompt = _build_self_introduction_prompt(
+            prior=prior,
+            cv_text=cv_text,
+            have=have,
+            accents=[],
+            preserve=preserve,
+        )
+        leftover_fits = prompt_fits_context(leftover_prompt, profile)
+        if looks_like_context_overflow(exc):
+            # Decision 4 / S2 Success: accents remain and leftover fits → drop and retry.
+            if accents and leftover_fits:
+                accents = []
+                drop_note = (
+                    "Accents were dropped for context fit; continuing on CV and Have"
+                )
+                soft_note = (
+                    f"{soft_note.rstrip('.')} {drop_note}."
+                    if soft_note
+                    else f"{drop_note}."
+                )
+                prompt = leftover_prompt
+                try:
+                    raw = _run_llm(llm, prompt, profile)
+                except Exception as retry_exc:
+                    # Accents now at zero; overflow → Decision 6 refuse.
+                    if looks_like_context_overflow(retry_exc):
+                        raise SelfIntroductionPrepareError(
+                            context_fit_refuse_message(cv_text=cv_text, mode=mode)
+                        ) from retry_exc
+                    raise SelfIntroductionPrepareError(
+                        _self_introduction_hard_fail_message(
+                            mode, str(retry_exc) or type(retry_exc).__name__
+                        )
+                    ) from retry_exc
+            else:
+                # Accents already at zero and/or leftover won't fit → Decision 6.
+                raise SelfIntroductionPrepareError(
+                    context_fit_refuse_message(cv_text=cv_text, mode=mode)
+                ) from exc
+        else:
+            # Other model/system fail → hard-fail cue; do not invent draft text.
+            raise SelfIntroductionPrepareError(
+                _self_introduction_hard_fail_message(
+                    mode, str(exc) or type(exc).__name__
+                )
+            ) from exc
     draft = _enforce_self_introduction_shape(raw, strip_tokens, mode=mode)
-    return {
+    result: dict[str, Any] = {
         "draft": draft,
         "committed": prior,
         "diff_html": render_portrait_diff_html(prior, draft),
     }
+    if soft_note:
+        result["soft_note"] = soft_note
+    return result
 
 
 def _prepare_reflection(
