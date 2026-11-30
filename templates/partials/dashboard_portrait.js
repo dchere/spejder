@@ -130,6 +130,7 @@
                 }
                 btnEl.disabled = true;
                 if (status) status.textContent = action === 'save' ? 'Saving…' : 'Generating…';
+                let actionFailed = false;
                 try {
                     const response = await fetch(apiUrl(`/api/portrait/${action}`), {
                         method: 'POST',
@@ -158,13 +159,17 @@
                         if (diffWrap) diffWrap.classList.add('hidden');
                         if (diff) diff.innerHTML = '';
                         if (status) status.textContent = 'Saved';
-                        // After Generate/Update accept, enable Update and clear gate hint (S2/S3/S4).
+                        // After Generate/Update accept, enable Update and clear gate hint (ADR-0009).
                         if (accepted || data.update_enabled) {
                             const card = _blockCard(blockId);
                             const updateBtn = card ? card.querySelector('.btn-block-update') : null;
-                            const hint = card ? card.querySelector('.portrait-hint') : null;
-                            if (updateBtn) updateBtn.disabled = false;
-                            if (hint) hint.remove();
+                            if (updateBtn) {
+                                updateBtn.disabled = false;
+                                updateBtn.removeAttribute('title');
+                                updateBtn.removeAttribute('aria-label');
+                                updateBtn.removeAttribute('aria-description');
+                                updateBtn.removeAttribute('aria-describedby');
+                            }
                         }
                     } else {
                         const draft = data.draft || '';
@@ -188,11 +193,13 @@
                     }
                     updatePortraitStatus();
                 } catch (err) {
-                    if (status) status.textContent = '';
+                    actionFailed = true;
+                    if (status) status.textContent = err.message;
                     alert(`Failed to ${action} ${blockId}: ${err.message}`);
                 } finally {
                     btnEl.disabled = false;
-                    updatePortraitStatus();
+                    // Keep catch error chrome in the shared status (ADR-0009).
+                    if (!actionFailed) updatePortraitStatus();
                 }
             }
 

@@ -49,6 +49,8 @@ Rename and redefine the who-I-am card as Self-introduction: English first-person
 
 ### S1 — Flat card stack: Self-introduction label and shared chrome
 
+Status: superseded by ADR-0009 S1
+
 The user opens the Portrait page and sees Self-introduction, Reflection, and a voice card per configured language. Each card has Update, Generate, Save, and Copy. Copy uses the current textarea; Save enables only when dirty. Reflection Copy is present for chrome parity.
 
 ### S2 — Self-introduction Update vs Generate

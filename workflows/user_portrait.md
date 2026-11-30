@@ -1,9 +1,9 @@
 # spejder.workflows.user_portrait
 
-Accepted scenarios: [ADR-0006](../docs/adr/0006-self-introduction-and-reflection.md) (Self-introduction and Reflection corpora, prep, report artifact); [ADR-0007](../docs/adr/0007-self-introduction-no-filler-hard-fail-vs-slice-skip.md) (Self-introduction Update/Generate: no filler; hard-fail vs input-slice skip); [ADR-0008](../docs/adr/0008-reflection-no-invented-bucket-hard-fail-vs-slice-skip.md) (Reflection Update/Generate: no invented interest bucket; hard-fail vs input-slice skip); [ADR-0003](../docs/adr/0003-external-ai-bootstrap-portrait-and-voice.md) (remaining per-language voice bootstrap; Update vs Generate); [ADR-0004](../docs/adr/0004-portrait-panel-page-title-and-hidden-until-mode.md) (Portrait panel report heading and not-visible-until-Portrait-mode chrome). Companion seam: `spejder.workflows.bootstrap_blocks`.
+Accepted scenarios: [ADR-0009](../docs/adr/0009-portrait-bootstrap-chrome-order-hint-and-shared-status.md) (bootstrap card chrome: Generate · Update · Save · Copy; Update-gate hint medium; shared end-of-row status; supersedes ADR-0006 S1); [ADR-0006](../docs/adr/0006-self-introduction-and-reflection.md) (remaining Self-introduction / Reflection corpora, prep, report artifact; S1 superseded by ADR-0009 S1); [ADR-0007](../docs/adr/0007-self-introduction-no-filler-hard-fail-vs-slice-skip.md) (Self-introduction Update/Generate: no filler; hard-fail vs input-slice skip); [ADR-0008](../docs/adr/0008-reflection-no-invented-bucket-hard-fail-vs-slice-skip.md) (Reflection Update/Generate: no invented interest bucket; hard-fail vs input-slice skip); [ADR-0003](../docs/adr/0003-external-ai-bootstrap-portrait-and-voice.md) (remaining per-language voice bootstrap; Update vs Generate); [ADR-0004](../docs/adr/0004-portrait-panel-page-title-and-hidden-until-mode.md) (Portrait panel report heading and not-visible-until-Portrait-mode chrome). Companion seam: `spejder.workflows.bootstrap_blocks`.
 
 **Purpose:**
-Build, regenerate, and persist Self-introduction and Reflection (plus voice) for the dashboard Portrait panel (toolbar icon). Flat card stack with per-block Update / Generate / Save / Copy: Self-introduction and Reflection per ADR-0006; voice per remaining ADR-0003 scenarios; panel chrome per ADR-0004.
+Build, regenerate, and persist Self-introduction and Reflection (plus voice) for the dashboard Portrait panel (toolbar icon). Flat card stack with per-block Generate · Update · Save · Copy (order, Update-gate hint medium, and shared end-of-row status per ADR-0009); Self-introduction and Reflection corpora per remaining ADR-0006 scenarios; voice per remaining ADR-0003 scenarios; panel chrome per ADR-0004.
 
 **API:**
 - `portrait_file_path(profile)` / `cv_file_path(profile)` — resolved paths via `resolve_user_path`
@@ -20,7 +20,7 @@ Build, regenerate, and persist Self-introduction and Reflection (plus voice) for
 - CV input: `./CV` (`AppConfig.default_cv_path`) via `load_cv_text`
 
 **GUI:**
-- Portrait panel in `templates/dashboard.html` (opened via toolbar icon `#btn-portrait`, not the mode tab row): flat card stack for Self-introduction, Reflection, and voice languages (ADR-0006 / ADR-0003); main dashboard page heading stays the report heading (not a block label); panel starts and stays not visible until Portrait mode (ADR-0004)
+- Portrait panel in `templates/dashboard.html` (opened via toolbar icon `#btn-portrait`, not the mode tab row): flat card stack for Self-introduction, Reflection, and voice languages (ADR-0009 chrome; remaining ADR-0006 / ADR-0003); main dashboard page heading stays the report heading (not a block label); panel starts and stays not visible until Portrait mode (ADR-0004)
 - Unsaved draft or manual edits trigger a confirm when leaving the Portrait panel and a `beforeunload` prompt on page close/reload
 - `GET /api/portrait` — committed who-I-am text (legacy)
 - `GET /api/portrait/block?block_id=` — committed text for any bootstrap block

@@ -1,9 +1,9 @@
 # spejder.workflows.bootstrap_blocks
 
-Accepted scenarios: [ADR-0006](../docs/adr/0006-self-introduction-and-reflection.md) (Self-introduction and Reflection); [ADR-0007](../docs/adr/0007-self-introduction-no-filler-hard-fail-vs-slice-skip.md) (Self-introduction Update/Generate: no invented filler; hard-fail vs input-slice skip); [ADR-0008](../docs/adr/0008-reflection-no-invented-bucket-hard-fail-vs-slice-skip.md) (Reflection Update/Generate: no invented interest bucket; hard-fail vs input-slice skip); [ADR-0003](../docs/adr/0003-external-ai-bootstrap-portrait-and-voice.md) (remaining voice scenarios).
+Accepted scenarios: [ADR-0009](../docs/adr/0009-portrait-bootstrap-chrome-order-hint-and-shared-status.md) (card chrome order, Update-gate hint medium, shared end-of-row status; supersedes ADR-0006 S1); [ADR-0006](../docs/adr/0006-self-introduction-and-reflection.md) (remaining Self-introduction and Reflection; S1 superseded by ADR-0009 S1); [ADR-0007](../docs/adr/0007-self-introduction-no-filler-hard-fail-vs-slice-skip.md) (Self-introduction Update/Generate: no invented filler; hard-fail vs input-slice skip); [ADR-0008](../docs/adr/0008-reflection-no-invented-bucket-hard-fail-vs-slice-skip.md) (Reflection Update/Generate: no invented interest bucket; hard-fail vs input-slice skip); [ADR-0003](../docs/adr/0003-external-ai-bootstrap-portrait-and-voice.md) (remaining voice scenarios).
 
 **Purpose:**
-Editable bootstrap of Self-introduction, Reflection, and per-language voice cards with independent Update / Generate / Save / Copy. Spejder does not write cover letters; external AI does.
+Editable bootstrap of Self-introduction, Reflection, and per-language voice cards with independent Generate · Update · Save · Copy (chrome presentation per ADR-0009). Spejder does not write cover letters; external AI does.
 
 **Modules:**
 - `bootstrap_blocks.py` — public facade (`prepare_update` / `prepare_generate` / persist / chrome / letter language / `display_block_text` / `save_cover_letter_text`)

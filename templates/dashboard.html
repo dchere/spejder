@@ -64,7 +64,6 @@
             .portrait-save-btn { border-color: #198754; color: #198754; }
             .portrait-status { font-size: 12px; color: #555; }
             .portrait-empty { margin: 0 0 12px 0; font-size: 13px; color: #555; }
-            .portrait-hint { font-size: 12px; color: #666; margin-left: 4px; }
             .portrait-editor { width: 100%; min-height: 180px; resize: vertical; border: 1px solid #c9d6f0; border-radius: 6px; padding: 8px; font-size: 13px; font-family: monospace; box-sizing: border-box; }
             .portrait-diff-wrap { margin-bottom: 12px; border: 1px solid #ddd; border-radius: 8px; overflow: auto; max-height: 280px; }
             .portrait-diff-wrap.hidden { display: none; }
@@ -160,12 +159,11 @@
             <article class="portrait-card" data-block="{{ block.id }}">
                 <h3 class="portrait-card-title">{{ block.title }}</h3>
                 <div class="portrait-toolbar">
-                    <button class="portrait-btn btn-block-update" type="button" {% if not block.update_enabled %}disabled{% endif %} onclick="bootstrapBlockUpdate(this)">Update</button>
-                    {% if not block.update_enabled %}<span class="portrait-hint">{{ block.update_hint }}</span>{% endif %}
                     <button class="portrait-btn btn-block-generate" type="button" onclick="bootstrapBlockGenerate(this)">Generate</button>
+                    <button class="portrait-btn btn-block-update" type="button" {% if not block.update_enabled %}disabled aria-description="{{ block.update_hint }}"{% endif %} onclick="bootstrapBlockUpdate(this)">Update</button>
                     <button class="portrait-btn portrait-save-btn btn-block-save" type="button" {% if not block.save_enabled %}disabled{% endif %} onclick="bootstrapBlockSave(this)">Save</button>
                     <button class="portrait-btn btn-block-copy" type="button" onclick="bootstrapBlockCopy(this)">Copy</button>
-                    <span class="portrait-status block-status"></span>
+                    <span class="portrait-status block-status" aria-live="polite"></span>
                 </div>
                 <div class="portrait-diff-wrap block-diff-wrap hidden">
                     <div class="portrait-diff block-diff"></div>

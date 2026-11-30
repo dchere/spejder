@@ -7,6 +7,9 @@ Missing seams fail as AssertionError (not collection errors).
 Supersedes ADR-0003 S1, S3, S4 scenario tests (removed from
 `test_adr0003_bootstrap_portrait_voice.py`).
 
+ADR-0006 S1 is superseded by ADR-0009 S1 — those scenario tests live in
+`test_adr0009_portrait_bootstrap_chrome.py` (S1 class removed here).
+
 ADR-0006 S2 is superseded by ADR-0007 S1 — those scenario tests live in
 `test_adr0007_self_introduction_no_filler.py` (S2 class removed here).
 
@@ -301,111 +304,8 @@ class _Adr0006Case(unittest.TestCase):
 
 # ---------------------------------------------------------------------------
 # S1 — Flat card stack: Self-introduction label and shared chrome
+# (superseded by ADR-0009 S1 — tests removed; see test_adr0009_portrait_bootstrap_chrome.py)
 # ---------------------------------------------------------------------------
-
-
-class Adr0006S1CardStackTest(_Adr0006Case):
-    def test_adr0006_s1_success_self_introduction_stack_chrome(self):
-        """ADR-0006 S1 Success: Self-introduction, Reflection, EN+L voice; Update/Generate/Save/Copy."""
-        profile = self._profile("da")
-        html = _render_portrait_page(self.tmpdir, profile)
-        panel = html[html.index('id="panel-portrait"') :]
-        self.assertRegex(
-            panel,
-            r"(?i)Self[- ]?introduction",
-            msg="ADR-0006 S1 Success: card titled Self-introduction",
-        )
-        self.assertNotRegex(
-            panel,
-            r"(?i)Who\s+I\s+am\s*\(\s*Portrait\s*\)",
-            msg="ADR-0006 S1 Success: former Portrait / who-I-am label must not remain",
-        )
-        self.assertRegex(panel, r"(?i)>?\s*Reflection\s*<")
-        self.assertNotRegex(
-            panel,
-            r'(?i)data-block=["\']voice:(?:portrait|reflection)["\']',
-        )
-        self.assertRegex(
-            panel,
-            r'(?i)data-block=["\']voice:en["\']|Voice\s*\(?\s*English',
-        )
-        self.assertRegex(
-            panel,
-            r'(?i)data-block=["\']voice:da["\']|Voice\s*\(?\s*da|Danish',
-        )
-        for label in ("Update", "Generate", "Save", "Copy"):
-            self.assertGreaterEqual(
-                len(re.findall(rf">\s*{label}\s*<", panel)),
-                4,
-                msg=f"ADR-0006 S1 Success: expected {label} on each of 4 cards",
-            )
-
-    def test_adr0006_s1_empty_no_empty_slot_skeleton(self):
-        """ADR-0006 S1 Empty: three slots, two non-empty → EN + those two only."""
-        profile = self._profile("da", "uk", "")
-        html = _render_portrait_page(self.tmpdir, profile)
-        panel = html[html.index('id="panel-portrait"') :]
-        voice_blocks = re.findall(r'data-block=["\']voice:([^"\']+)["\']', panel, flags=re.I)
-        self.assertEqual(
-            sorted(voice_blocks),
-            ["da", "en", "uk"],
-            msg="ADR-0006 S1 Empty: voice cards = EN + two non-empty optionals only",
-        )
-
-    def test_adr0006_s1_conflict_three_optionals_no_hard_cap(self):
-        """ADR-0006 S1 Conflict: three non-empty optionals → EN + all three (no 2-cap)."""
-        profile = self._profile("da", "uk", "fr")
-        html = _render_portrait_page(self.tmpdir, profile)
-        panel = html[html.index('id="panel-portrait"') :]
-        voice_blocks = re.findall(r'data-block=["\']voice:([^"\']+)["\']', panel, flags=re.I)
-        self.assertEqual(
-            sorted(voice_blocks),
-            ["da", "en", "fr", "uk"],
-            msg="ADR-0006 S1 Conflict: no artificial hard cap of two optionals",
-        )
-
-    def test_adr0006_s1_conflict_si_clean_reflection_dirty_copy(self):
-        """ADR-0006 S1 Conflict: clean SI Save disabled; dirty Reflection Save enabled; Copy=textarea."""
-        profile = self._profile("da")
-        _write(self.portrait_path, "Committed self-introduction")
-        bp = _bootstrap()
-        chrome_state = _require(bp, "chrome_state")
-        bp.save_block_text("reflection", profile, "Committed reflection")
-        si = chrome_state(SI_BLOCK, profile, textarea="Committed self-introduction")
-        ref = chrome_state(
-            "reflection",
-            profile,
-            textarea="Edited reflection draft",
-        )
-        self.assertFalse(si["save_enabled"])
-        self.assertTrue(ref["save_enabled"])
-        self.assertEqual(si["copy_text"], "Committed self-introduction")
-        self.assertEqual(ref["copy_text"], "Edited reflection draft")
-
-    def test_adr0006_s1_conflict_si_clean_voice_dirty_copy(self):
-        """ADR-0006 S1 Conflict: clean SI Save disabled; dirty voice L Save enabled; Copy=textarea."""
-        profile = self._profile("da")
-        _write(self.portrait_path, "Committed self-introduction")
-        bp = _bootstrap()
-        chrome_state = _require(bp, "chrome_state")
-        bp.save_block_text("voice:da", profile, "Committed Danish voice")
-        si = chrome_state(SI_BLOCK, profile, textarea="Committed self-introduction")
-        voice = chrome_state(
-            "voice:da",
-            profile,
-            textarea="Edited Danish voice draft",
-        )
-        self.assertFalse(si["save_enabled"])
-        self.assertTrue(voice["save_enabled"])
-        self.assertEqual(si["copy_text"], "Committed self-introduction")
-        self.assertEqual(voice["copy_text"], "Edited Danish voice draft")
-
-    def test_adr0006_s1_failure_empty_si_save_disabled(self):
-        """ADR-0006 S1 Failure that matters: empty Self-introduction textarea → Save disabled."""
-        profile = self._profile("da")
-        bp = _bootstrap()
-        chrome = _require(bp, "chrome_state")(SI_BLOCK, profile, textarea="")
-        self.assertFalse(chrome["save_enabled"])
 
 
 # ---------------------------------------------------------------------------
