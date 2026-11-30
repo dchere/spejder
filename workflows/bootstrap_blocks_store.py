@@ -21,11 +21,14 @@ from spejder.workflows.user_portrait import (
 UPDATE_HINT = "Generate once first."
 _META_FILENAME = "bootstrap_blocks_meta.json"
 _REFLECTION_REPORT_FILENAME = "reflection_report.txt"
+_META_COVER_FILENAME = "meta_cover.txt"
 
 _block_locks: dict[str, threading.Lock] = {}
 _block_locks_guard = threading.Lock()
 # Pending technical report written on Reflection accept (not on Save-alone / decline).
 _pending_reflection_reports: dict[str, str] = {}
+# Pending pruned meta-cover letter written on Self-introduction accept (not Save-alone).
+_pending_meta_covers: dict[str, str] = {}
 
 
 class BlockBusyError(RuntimeError):
@@ -79,6 +82,50 @@ def set_pending_reflection_report(profile: AppConfig, text: str) -> None:
 
 def clear_pending_reflection_report(profile: AppConfig) -> None:
     _pending_reflection_reports.pop(_blocks_dir(profile), None)
+
+
+def meta_cover_path(profile: AppConfig) -> str:
+    """Sibling text artifact: pruned meta-cover letter (persisted on accept)."""
+    return os.path.join(_blocks_dir(profile), _META_COVER_FILENAME)
+
+
+def load_meta_cover(profile: AppConfig) -> str:
+    """Read persisted meta-cover if present (optional later Update input; not wired yet)."""
+    path = meta_cover_path(profile)
+    if not path or not os.path.isfile(path):
+        return ""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
+def save_meta_cover(profile: AppConfig, text: str) -> None:
+    path = meta_cover_path(profile)
+    directory = os.path.dirname(os.path.abspath(path))
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(
+        dir=directory or None, prefix=".meta-cover-", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp_path, path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        raise
+
+
+def set_pending_meta_cover(profile: AppConfig, text: str) -> None:
+    """Stage a pruned meta-cover letter for the next successful Self-introduction accept."""
+    _pending_meta_covers[_blocks_dir(profile)] = text
+
+
+def clear_pending_meta_cover(profile: AppConfig) -> None:
+    _pending_meta_covers.pop(_blocks_dir(profile), None)
 
 
 def _report_from_visible_reflection(text: str) -> str:
@@ -228,6 +275,14 @@ def accept_block(block_id: str, profile: AppConfig, text: str) -> None:
         save_block_text(block_id, profile, text)
         set_last_generated_day(block_id, profile, date.today())
         save_reflection_report(profile, report)
+        return
+    if block_id == "portrait":
+        key = _blocks_dir(profile)
+        pending_cover = _pending_meta_covers.pop(key, None)
+        save_block_text(block_id, profile, text)
+        set_last_generated_day(block_id, profile, date.today())
+        if pending_cover and pending_cover.strip():
+            save_meta_cover(profile, pending_cover)
         return
     save_block_text(block_id, profile, text)
     set_last_generated_day(block_id, profile, date.today())

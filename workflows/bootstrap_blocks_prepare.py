@@ -11,6 +11,9 @@ from spejder.db import get_all_applied_jobs
 from spejder.managers.language_manager.detection import (
     _top_language_label,
 )
+from spejder.managers.language_manager.text_translation import (
+    translate_text_to_english_if_needed,
+)
 from spejder.managers.language_manager.translation_config import (
     TRANSLATION_MODEL_SLOT_COUNT,
 )
@@ -24,11 +27,13 @@ from spejder.workflows.bootstrap_blocks_si_context_fit import (
 )
 from spejder.workflows.bootstrap_blocks_store import (
     BlockBusyError,
+    clear_pending_meta_cover,
     clear_pending_reflection_report,
     last_generated_day,
     load_block_text,
     load_reflection_report,
     lock_for,
+    set_pending_meta_cover,
     set_pending_reflection_report,
 )
 from spejder.workflows.user_portrait import (
@@ -253,20 +258,75 @@ def _extract_letter_strip_tokens(letter: str, *, company: str = "", title: str =
     return {t for t in tokens if t}
 
 
-def _process_letter_accent(
-    letter: str,
-    *,
-    company: str = "",
-    title: str = "",
-    strip_tokens: set[str] | None = None,
-) -> str:
-    """Build processed letter accents: person themes, not raw cover-letter bodies.
+def _word_bound_scrub_token(text: str, token: str) -> str:
+    """Strip ``token`` only at word boundaries (no mid-word holes in unrelated words)."""
+    if not token:
+        return text
+    return re.sub(rf"(?i)\b{re.escape(token)}\b", " ", text)
 
-    Contacts and employer leave the prep feed. Role strings may remain as
-    positioning clues (scrubbed from the final draft/Copy). Raw-letter markers go.
+
+def _translate_letter_to_english(letter: str, profile: AppConfig) -> str:
+    """Configured source languages → English; otherwise treat as English (keep text).
+
+    Translate per line and rejoin so ``normalize_translation_text`` (which flattens
+    whitespace) cannot collapse the whole letter into one undedupeable line.
     """
-    del title  # title collected into strip_tokens by caller
-    out = letter or ""
+    raw = letter or ""
+    if not raw.strip():
+        return ""
+    lines = raw.splitlines()
+    if len(lines) <= 1:
+        return translate_text_to_english_if_needed(raw, runtime_profile=profile)
+    translated: list[str] = []
+    for line in lines:
+        if not line.strip():
+            translated.append("")
+            continue
+        translated.append(
+            translate_text_to_english_if_needed(line, runtime_profile=profile)
+        )
+    return "\n".join(translated)
+
+
+def _merge_units(text: str) -> list[str]:
+    """Sentence/phrase units for merge dedupe (works after whitespace flatten)."""
+    units: list[str] = []
+    for line in (text or "").splitlines():
+        stripped = re.sub(r"[ \t]+", " ", line).strip()
+        if not stripped:
+            continue
+        parts = re.split(r"(?<=[.!?])\s+", stripped)
+        for part in parts:
+            unit = part.strip()
+            if unit:
+                units.append(unit)
+    if units:
+        return units
+    collapsed = re.sub(r"[ \t]+", " ", (text or "")).strip()
+    return [collapsed] if collapsed else []
+
+
+def _merge_english_letters_into_meta_cover(english_letters: list[str]) -> str:
+    """Fold English letters one-by-one; drop common phrase accumulation; keep uniques.
+
+    Dedupes at sentence/phrase granularity so stock openings still collapse when
+    translate flattens each letter into a single line that differs only by uniques.
+    """
+    seen: set[str] = set()
+    kept: list[str] = []
+    for letter in english_letters:
+        for unit in _merge_units(letter):
+            key = unit.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            kept.append(unit)
+    return "\n".join(kept).strip()
+
+
+def _scrub_meta_cover(text: str, strip_tokens: set[str]) -> str:
+    """Scrub contacts/employer/role from synthesized meta-cover (word-bound; no delimiter dump)."""
+    out = text or ""
     out = re.sub(r"\b[\w.+-]+@[\w.-]+\.\w+\b", " ", out)
     out = re.sub(
         r"\b(e-?mail|phone|tel|contact|call me at)\b[:\s]*\S*",
@@ -274,35 +334,43 @@ def _process_letter_accent(
         out,
         flags=re.IGNORECASE,
     )
-    if company:
-        out = re.sub(re.escape(company), " ", out, flags=re.IGNORECASE)
-    # Contacts + employer mentions leave prep; role tokens stay as clues.
-    for token in sorted(strip_tokens or (), key=len, reverse=True):
-        is_contact = "@" in token
-        is_company = bool(company) and token.lower() == company.lower()
-        is_employer_mention = bool(
-            re.search(
-                rf"(?i)(?:hiring\s+manager\s+at|at)\s+{re.escape(token)}\b",
-                letter or "",
-            )
-        )
-        if is_contact or is_company or is_employer_mention:
-            out = re.sub(re.escape(token), " ", out, flags=re.IGNORECASE)
-    # Not raw cover-letter text as the accent feed.
+    # Salutation phrase only — not the whole line (translation may flatten newlines).
+    out = re.sub(
+        r"(?i)\bdear\b(?:\s+\w+){0,8}\s*,",
+        " ",
+        out,
+    )
     out = re.sub(r"\bRAW_LETTER\w*\b", " ", out, flags=re.IGNORECASE)
-    out = re.sub(r"(?im)^dear\b[^\n]*", " ", out)
+    # Drop "I am applying for <role>" as a unit before token scrub (avoids lone "I am").
+    out = re.sub(r"(?i)\bi am applying for\s+\S+", " ", out)
+    for token in sorted(strip_tokens, key=len, reverse=True):
+        out = _word_bound_scrub_token(out, token)
+    out = re.sub(r"(?i)\bapplying for\b\s*[.,]?", " ", out)
     out = re.sub(r"[ \t]+", " ", out)
-    out = re.sub(r"\n{3,}", "\n\n", out).strip()
-    return out
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    lines: list[str] = []
+    for line in out.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not re.search(r"[\wÀ-ÖØ-öø-ÿ]", stripped, flags=re.UNICODE):
+            continue
+        lines.append(stripped)
+    return "\n".join(lines).strip()
 
 
 def _letter_accents(
     db_path: str,
     since_day: date | None,
-) -> tuple[list[str], set[str]]:
-    """Processed letter accents plus employer/contact/role strip set for final text."""
+    profile: AppConfig,
+) -> tuple[list[str], set[str], bool]:
+    """Translate → merge → scrub letter accents.
+
+    Returns ``(accents, strip_tokens, had_nonempty_letters_before_prep)``.
+    Accents is empty or a single-element list with the pruned meta-cover.
+    """
     rows = get_all_applied_jobs(db_path, limit=0)
-    accents: list[str] = []
+    raw_letters: list[str] = []
     strip_tokens: set[str] = set()
     for row in rows:
         letter = str(row.get("cover_letter") or "").strip()
@@ -314,17 +382,21 @@ def _letter_accents(
                 continue
         company = str(row.get("company") or "")
         title = str(row.get("title") or "")
-        tokens = _extract_letter_strip_tokens(letter, company=company, title=title)
-        strip_tokens |= tokens
-        processed = _process_letter_accent(
-            letter,
-            company=company,
-            title=title,
-            strip_tokens=tokens,
+        strip_tokens |= _extract_letter_strip_tokens(
+            letter, company=company, title=title
         )
-        if processed.strip():
-            accents.append(processed)
-    return accents, strip_tokens
+        raw_letters.append(letter)
+    if not raw_letters:
+        return [], strip_tokens, False
+    english_letters = [
+        _translate_letter_to_english(letter, profile) for letter in raw_letters
+    ]
+    english_letters = [text for text in english_letters if (text or "").strip()]
+    merged = _merge_english_letters_into_meta_cover(english_letters)
+    scrubbed = _scrub_meta_cover(merged, strip_tokens)
+    if not scrubbed.strip():
+        return [], strip_tokens, True
+    return [scrubbed], strip_tokens, True
 
 
 def _scrub_self_introduction_draft(draft: str, strip_tokens: set[str]) -> str:
@@ -332,10 +404,19 @@ def _scrub_self_introduction_draft(draft: str, strip_tokens: set[str]) -> str:
     out = draft or ""
     out = re.sub(r"\b[\w.+-]+@[\w.-]+\.\w+\b", " ", out)
     for token in sorted(strip_tokens, key=len, reverse=True):
-        out = re.sub(re.escape(token), " ", out, flags=re.IGNORECASE)
+        out = _word_bound_scrub_token(out, token)
     out = re.sub(r"[ \t]+", " ", out)
     out = re.sub(r"\n{3,}", "\n\n", out).strip()
     return out
+
+
+def _collapse_delimiter_and_repeat_lines(text: str) -> str:
+    """Drop delimiter-joined accent stacks and endless identical opening-line repeats."""
+    chunks = re.split(r"\n\s*---\s*\n", text or "")
+    merged = _merge_english_letters_into_meta_cover(
+        [chunk.strip() for chunk in chunks if chunk.strip()]
+    )
+    return merged
 
 
 def _third_person_subject_to_first(text: str) -> str:
@@ -358,7 +439,9 @@ def _enforce_self_introduction_shape(
 ) -> str:
     """Drop role/employer headings; scrub leaks; convert third-person labels.
 
-    Empty or heading-only after enforcement is a real failure (no invented filler).
+    Also collapses delimiter-joined accent dumps and endless identical opening lines
+    into English first-person free prose. Empty or heading-only after enforcement
+    is a real failure (no invented filler).
     """
     lines: list[str] = []
     for line in (draft or "").splitlines():
@@ -369,6 +452,7 @@ def _enforce_self_introduction_shape(
             continue
         lines.append(line)
     text = "\n".join(lines).strip()
+    text = _collapse_delimiter_and_repeat_lines(text)
     text = _scrub_self_introduction_draft(text, strip_tokens)
     text = _third_person_subject_to_first(text).strip()
     if not text:
@@ -593,9 +677,23 @@ def _prepare_self_introduction(
     mode: str,
 ) -> dict[str, Any]:
     """Self-introduction: CV + Have + processed letter accents (day-filtered on Update)."""
+    clear_pending_meta_cover(profile)
     prior = load_block_text("portrait", profile)
     since = last_generated_day("portrait", profile) if mode == "update" else None
-    accents, strip_tokens = _letter_accents(db_path, since)
+    accents, strip_tokens, had_letters_before_prep = _letter_accents(
+        db_path, since, profile
+    )
+    # ADR-0006 residual hard refuse: letters present before prep but prep emptied them.
+    # Distinct from ADR-0007 empty-before-prep slice skip (had_letters_before_prep False).
+    if had_letters_before_prep and not accents:
+        raise SelfIntroductionPrepareError(
+            _self_introduction_hard_fail_message(
+                mode,
+                "letter-accent prep left nothing usable after translate, merge, and scrub",
+            )
+        )
+    if accents:
+        set_pending_meta_cover(profile, accents[0])
     cv_text = _cv_text(profile)
     have = _skills_have(profile)
     preserve = mode == "update"

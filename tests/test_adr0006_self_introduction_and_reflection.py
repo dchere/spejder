@@ -319,9 +319,21 @@ class _Adr0006Case(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
+STOCK_PHRASE = "I am passionate about building reliable software systems."
+UNIQUE_A = "I uniquely led the north-star platform UNIQUE_A_MARKER"
+UNIQUE_B = "I uniquely mentored twelve engineers UNIQUE_B_MARKER"
+DA_UNIQUE_RAW = "Jeg leder Kubernetes-migrationer UNIQUE_DA_MARKER"
+DA_UNIQUE_EN = "I lead Kubernetes migrations UNIQUE_EN_FROM_DA"
+OPENING_LINE = "I open every letter the same way OPENING_LINE_MARKER."
+# Role token that naive mid-word scrub would punch out of "leadership".
+PREP_ROLE = "Lead"
+PREP_CONTACT = "prep-contact@example-prep.test"
+PREP_EMPLOYER = "PrepEmployerCo"
+
+
 class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
-    def test_adr0006_s3_success_and_failure_prefer_p_strip_q_e_c_r_on_copy(self):
-        """ADR-0006 S3 Success + Failure: draft/Copy have P not Q/E/C; Copy omits role R."""
+    def test_adr0006_s3_success_prefer_p_strip_q_e_c_r_on_copy(self):
+        """ADR-0006 S3 Success: draft/Copy have P not Q/E/C; Copy omits role R."""
         profile = self._profile("da")
         bp = _bootstrap()
         d = date(2026, 5, 10)
@@ -367,6 +379,275 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
             self.assertNotIn(bad, draft)
             self.assertNotIn(bad, copy_text)
         self.assertNotIn(ROLE_STRING_R, copy_text)
+
+    def test_adr0006_s3_success_translate_merge_scrub_meta_cover_feed(self):
+        """ADR-0006 S3 Success: translate per letter → merge meta-cover → scrub; EN free prose."""
+        profile = self._profile("da")
+        bp = _bootstrap()
+        when = datetime(2026, 5, 10, 12, 0, tzinfo=timezone.utc)
+
+        # Distinct job companies so upsert_job does not collapse rows; employer scrub
+        # still targets PREP_EMPLOYER in the letter body.
+        da_job = _insert_applied(
+            self.db_path, "https://example.com/s3-prep-da", company="PrepDaCo"
+        )
+        en_a = _insert_applied(
+            self.db_path, "https://example.com/s3-prep-en-a", company="PrepEnACo"
+        )
+        en_b = _insert_applied(
+            self.db_path, "https://example.com/s3-prep-en-b", company="PrepEnBCo"
+        )
+        # Mixed languages; shared stock phrase; unique constructions; role/contact/employer;
+        # "leadership" must survive scrub of role token "Lead" without mid-word holes.
+        _force_cover_letter(
+            self.db_path,
+            da_job,
+            (
+                f"{OPENING_LINE}\n{STOCK_PHRASE}\n{DA_UNIQUE_RAW}\n"
+                f"Dear Hiring Manager at {PREP_EMPLOYER},\n"
+                f"Email {PREP_CONTACT}.\n"
+                f"I am applying for {PREP_ROLE}. My leadership is strong."
+            ),
+            when,
+        )
+        _force_cover_letter(
+            self.db_path,
+            en_a,
+            (
+                f"{OPENING_LINE}\n{STOCK_PHRASE}\n{UNIQUE_A}\n"
+                f"Dear Hiring Manager at {PREP_EMPLOYER},\n"
+                f"Email {PREP_CONTACT}.\n"
+                f"I am applying for {PREP_ROLE}. My leadership is strong."
+            ),
+            when,
+        )
+        _force_cover_letter(
+            self.db_path,
+            en_b,
+            (
+                f"{OPENING_LINE}\n{STOCK_PHRASE}\n{UNIQUE_B}\n"
+                f"Dear Hiring Manager at {PREP_EMPLOYER},\n"
+                f"Email {PREP_CONTACT}.\n"
+                f"I am applying for {PREP_ROLE}. My leadership is strong."
+            ),
+            when,
+        )
+
+        def _fake_translate(text, runtime_profile=None, translation_cache=None, **_kwargs):
+            del runtime_profile, translation_cache
+            body = text or ""
+            if "UNIQUE_DA_MARKER" in body:
+                return (
+                    body.replace(DA_UNIQUE_RAW, DA_UNIQUE_EN).replace(
+                        "Jeg leder Kubernetes-migrationer",
+                        "I lead Kubernetes migrations",
+                    )
+                )
+            return body
+
+        def _generate(prompt, max_tokens=0, **_kwargs):
+            del max_tokens, _kwargs
+            # Unconstrained model may dump delimiter-joined repeats; product must not
+            # accept that shape as the Self-introduction draft.
+            if "PROCESSED LETTER ACCENTS:" in prompt:
+                accent = prompt.split("PROCESSED LETTER ACCENTS:\n", 1)[1]
+                return (
+                    f"{OPENING_LINE}\n{OPENING_LINE}\n{OPENING_LINE}\n"
+                    f"{accent}"
+                )
+            return "I collaborate widely across teams."
+
+        llm = MagicMock()
+        llm.generate.side_effect = _generate
+        import spejder.workflows.bootstrap_blocks_prepare as prep_mod
+
+        patchers = [
+            _patch_confident_detector("da", 0.95),
+            patch(
+                "spejder.managers.language_manager.text_translation.translate_text_to_english_if_needed",
+                side_effect=_fake_translate,
+            ),
+        ]
+        if hasattr(prep_mod, "translate_text_to_english_if_needed"):
+            patchers.append(
+                patch.object(
+                    prep_mod,
+                    "translate_text_to_english_if_needed",
+                    side_effect=_fake_translate,
+                )
+            )
+        for p in patchers:
+            p.start()
+        try:
+            result = bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
+        finally:
+            for p in reversed(patchers):
+                p.stop()
+
+        prompt = self._prompt(llm)
+        self.assertIn(
+            "PROCESSED LETTER ACCENTS:",
+            prompt,
+            msg="ADR-0006 S3 Success: usable accent feed must reach the write prompt",
+        )
+        accent_feed = prompt.split("PROCESSED LETTER ACCENTS:\n", 1)[1]
+
+        # Translate-per-letter first (configured source → English; English stays).
+        self.assertIn(
+            "UNIQUE_EN_FROM_DA",
+            accent_feed,
+            msg=(
+                "ADR-0006 S3 Success: configured-source-language letter must be "
+                "translated into English before merge"
+            ),
+        )
+        self.assertNotIn(
+            "UNIQUE_DA_MARKER",
+            accent_feed,
+            msg="ADR-0006 S3 Success: raw non-English letter body must not remain after translate",
+        )
+
+        # Merge one-by-one into a meta-cover: dedupe stock; keep unique constructions.
+        self.assertLessEqual(
+            accent_feed.count(STOCK_PHRASE),
+            1,
+            msg=(
+                "ADR-0006 S3 Success: merge must remove common phrase accumulation "
+                f"(stock phrase count={accent_feed.count(STOCK_PHRASE)})"
+            ),
+        )
+        self.assertIn(UNIQUE_A, accent_feed)
+        self.assertIn(UNIQUE_B, accent_feed)
+        self.assertIn("UNIQUE_EN_FROM_DA", accent_feed)
+
+        # Not a delimiter dump of near-identical fragments.
+        self.assertNotRegex(
+            accent_feed,
+            r"(?s)\S.+\n\n---\n\n\S",
+            msg=(
+                "ADR-0006 S3 Success: accent feed must be one merged meta-cover, "
+                "not a delimiter-joined stack of letter fragments"
+            ),
+        )
+        self.assertLessEqual(
+            accent_feed.count(OPENING_LINE),
+            1,
+            msg="ADR-0006 S3 Success: merge must not keep repeated identical opening lines",
+        )
+
+        # Scrub contacts/employer/role without mid-word holes in unrelated words.
+        self.assertNotIn(PREP_CONTACT, accent_feed)
+        self.assertNotIn(PREP_EMPLOYER, accent_feed)
+        self.assertNotIn(
+            PREP_ROLE,
+            accent_feed,
+            msg=(
+                "ADR-0006 S3 Success: scrub must remove role token from "
+                "meta-cover accent feed"
+            ),
+        )
+        self.assertIn(
+            "leadership",
+            accent_feed,
+            msg=(
+                "ADR-0006 S3 Success: scrub of role token must not punch mid-word "
+                "holes in unrelated words (leadership)"
+            ),
+        )
+        self.assertNotIn(
+            " ership",
+            accent_feed.lower(),
+            msg="ADR-0006 S3 Success: scrub must not leave mid-word hole ' ership'",
+        )
+        without_leadership = re.sub(
+            r"leadership", "", accent_feed, flags=re.IGNORECASE
+        ).lower()
+        self.assertNotIn(
+            "ership",
+            without_leadership,
+            msg="ADR-0006 S3 Success: scrub must not leave orphan 'ership' from leadership",
+        )
+
+        draft = result["draft"]
+        bp.accept_block(SI_BLOCK, profile, draft)
+        text = bp.load_block_text(SI_BLOCK, profile)
+        self.assertRegex(text, r"(?i)\bI\b", msg="ADR-0006 S3 Success: accepted draft first-person")
+        self.assertRegex(text, r"[A-Za-z]{3,}", msg="ADR-0006 S3 Success: accepted draft English prose")
+        self.assertNotRegex(
+            text,
+            r"(?s)\S.+\n\n---\n\n\S",
+            msg="ADR-0006 S3 Success: accepted draft must not be a delimiter-joined accent dump",
+        )
+        self.assertLessEqual(
+            len(re.findall(re.escape(OPENING_LINE), text)),
+            1,
+            msg="ADR-0006 S3 Success: accepted draft must not endlessly repeat one opening line",
+        )
+
+    def test_adr0006_s3_failure_prep_empties_usable_letters_hard_refuse(self):
+        """ADR-0006 S3 Failure: non-empty letters prep to nothing → hard refuse; no CV/Have-only draft."""
+        profile = self._profile("da")
+        bp = _bootstrap()
+        when = datetime(2026, 5, 10, 12, 0, tzinfo=timezone.utc)
+        # Non-empty cover-letter text before prep; scrub leaves only contacts/employer/role fluff.
+        job = _insert_applied(
+            self.db_path, "https://example.com/s3-prep-empty", company=EMPLOYER_E
+        )
+        _force_cover_letter(
+            self.db_path,
+            job,
+            (
+                f"Dear Hiring Manager at {EMPLOYER_E},\n"
+                f"Email {CONTACT_C}.\n"
+                f"I am applying for {ROLE_STRING_R}.\n"
+            ),
+            when,
+        )
+
+        llm = _mock_llm("I am a CV/Have-only Self-introduction that must not be accepted.")
+
+        # Absent committed + absent date
+        self.assertEqual(bp.load_block_text(SI_BLOCK, profile), "")
+        self.assertIsNone(bp.last_generated_day(SI_BLOCK, profile))
+        with self.assertRaises(Exception) as ctx_absent:
+            bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
+        self.assertEqual(
+            bp.load_block_text(SI_BLOCK, profile),
+            "",
+            msg="ADR-0006 S3 Failure: committed Self-introduction stays absent",
+        )
+        self.assertIsNone(
+            bp.last_generated_day(SI_BLOCK, profile),
+            msg="ADR-0006 S3 Failure: last-generated date stays absent",
+        )
+        err_absent = str(ctx_absent.exception)
+        self.assertTrue(
+            err_absent,
+            msg="ADR-0006 S3 Failure: error must be shown on the block",
+        )
+        self.assertNotEqual(
+            bp.load_block_text(SI_BLOCK, profile),
+            "I am a CV/Have-only Self-introduction that must not be accepted.",
+        )
+
+        # Present committed + date D — same refuse; no CV/Have-only success draft.
+        d = date(2026, 5, 10)
+        _write(self.portrait_path, "Saved self-introduction")
+        bp.set_last_generated_day(SI_BLOCK, profile, d)
+        with self.assertRaises(Exception) as ctx_present:
+            bp.prepare_update(SI_BLOCK, self.db_path, profile, llm)
+        self.assertEqual(bp.load_block_text(SI_BLOCK, profile), "Saved self-introduction")
+        self.assertEqual(bp.last_generated_day(SI_BLOCK, profile), d)
+        err_present = str(ctx_present.exception)
+        self.assertTrue(
+            err_present,
+            msg="ADR-0006 S3 Failure: error must be shown on the block when committed exists",
+        )
+        self.assertNotEqual(
+            bp.load_block_text(SI_BLOCK, profile),
+            "I am a CV/Have-only Self-introduction that must not be accepted.",
+            msg="ADR-0006 S3 Failure: no CV/Have-only Self-introduction saved",
+        )
 
 
 # ---------------------------------------------------------------------------

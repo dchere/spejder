@@ -303,13 +303,13 @@ class _Adr0007Case(unittest.TestCase):
         del profile
 
     def _seed_excluded_sources_without_accents(self, d: date) -> None:
-        """Want/feedback/raw-like markers present; letter accents empty/invalid as a slice."""
+        """Want/feedback present; zero non-empty cover letters before letter-accent prep (Empty a)."""
+        # Applied job with no cover-letter text (empty string) — before-prep absence, not prep-empty.
         job = _insert_applied(self.db_path, "https://example.com/si-no-accent", company="NoAccentCo")
-        # Invalid accent slice: cover letter that strips to empty after processing.
         _force_cover_letter(
             self.db_path,
             job,
-            f"Dear Hiring Manager at {EMPLOYER_E},\nEmail {CONTACT_C}.\n",
+            "",
             datetime(d.year, d.month, d.day, 12, 0, tzinfo=timezone.utc),
         )
         fb = _insert_applied(self.db_path, "https://example.com/si-fb-only", company="FbCo")
@@ -391,8 +391,8 @@ class Adr0007S1SelfIntroductionHardFailVsSliceSkipTest(_Adr0007Case):
         self.assertEqual(bp.load_block_text("reflection", profile), "Reflection stays")
         self.assertEqual(bp.load_block_text("voice:da", profile), "Voice stays")
 
-    def test_adr0007_s1_empty_update_skips_invalid_accents_slice(self):
-        """ADR-0007 S1 Empty: Update omits empty/invalid accents; prior+CV+Have; no filler."""
+    def test_adr0007_s1_empty_update_skips_accents_when_no_nonempty_letters_before_prep(self):
+        """ADR-0007 S1 Empty: no non-empty letters before prep → Update omits accents; prior+CV+Have."""
         profile = self._profile("da")
         bp = _bootstrap()
         d = date(2026, 5, 10)
@@ -408,7 +408,11 @@ class Adr0007S1SelfIntroductionHardFailVsSliceSkipTest(_Adr0007Case):
         self.assertIn("Prior self-introduction", prompt)
         self.assertIn("Senior Python engineer", prompt)
         self.assertIn("python", prompt.lower())
-        self.assertNotIn("PROCESSED LETTER ACCENTS", prompt)
+        self.assertNotIn(
+            "PROCESSED LETTER ACCENTS",
+            prompt,
+            msg="ADR-0007 S1 Empty: letter-accents slice omitted when no non-empty letters before prep",
+        )
         self.assertNotIn(ACCENT_ON_OR_AFTER, prompt)
         self.assertNotIn(ACCENT_BEFORE, prompt)
         self.assertNotIn("docker", prompt.lower())
@@ -423,8 +427,8 @@ class Adr0007S1SelfIntroductionHardFailVsSliceSkipTest(_Adr0007Case):
         self.assertEqual(bp.load_block_text("reflection", profile), "Reflection stays")
         self.assertEqual(bp.load_block_text("voice:da", profile), "Voice stays")
 
-    def test_adr0007_s1_empty_generate_skips_invalid_accents_slice(self):
-        """ADR-0007 S1 Empty: Generate omits empty/invalid accents; CV+Have; no preserve; no filler."""
+    def test_adr0007_s1_empty_generate_skips_accents_when_no_nonempty_letters_before_prep(self):
+        """ADR-0007 S1 Empty: no non-empty letters before prep → Generate omits accents; CV+Have."""
         profile = self._profile("da")
         bp = _bootstrap()
         d = date(2026, 5, 10)
@@ -437,7 +441,11 @@ class Adr0007S1SelfIntroductionHardFailVsSliceSkipTest(_Adr0007Case):
         prompt = self._prompt(llm)
         self.assertIn("Senior Python engineer", prompt)
         self.assertIn("python", prompt.lower())
-        self.assertNotIn("PROCESSED LETTER ACCENTS", prompt)
+        self.assertNotIn(
+            "PROCESSED LETTER ACCENTS",
+            prompt,
+            msg="ADR-0007 S1 Empty: letter-accents slice omitted when no non-empty letters before prep",
+        )
         self.assertNotIn(ACCENT_ON_OR_AFTER, prompt)
         self.assertNotIn(ACCENT_BEFORE, prompt)
         self.assertNotIn("docker", prompt.lower())
