@@ -294,6 +294,117 @@ class DashboardSkillsTableTest(unittest.TestCase):
         self.assertIn("text-align: center", action_body)
         self.assertIn("white-space: nowrap", action_body)
 
+    def _skills_added_column_shrink_body(self, css: str) -> str:
+        # Added is 7th (after select…Pass, Action, Skill); same shrink family as checkbox cols.
+        added_sel = (
+            r"\.skills-table th:nth-child\(7\),\s*"
+            r"\.skills-table td:nth-child\(7\)"
+        )
+        self.assertRegex(
+            css,
+            re.compile(added_sel + r"\s*\{", re.MULTILINE),
+            msg="Skills Added column needs shrink-wrap CSS (nth-child(7))",
+        )
+        return _css_rule_body(css, added_sel)
+
+    def test_adr0001_s1_success_added_column_content_sized(self):
+        """ADR-0001 S1 Success: Added single-line content-sized; Skill absorbs leftover."""
+        css = _read_template("partials/dashboard_skills.css")
+        added_body = self._skills_added_column_shrink_body(css)
+        self.assertIn("width: 1%", added_body)
+        self.assertIn("white-space: nowrap", added_body)
+        self.assertNotIn("width: 100%", added_body)
+        name_body = _css_rule_body(
+            css,
+            r"\.skills-table th:nth-child\(6\),\s*"
+            r"\.skills-table td:nth-child\(6\)",
+        )
+        self.assertIn("width: 100%", name_body)
+        # Values present for date and empty marker (full value on one line via nowrap).
+        self.assertIn(">2024-01-01</td>", self.table_html)
+        self.assertIn(">—</td>", self.table_html)
+        thead = re.search(r"<thead>.*?</thead>", self.table_html, flags=re.DOTALL).group(0)
+        self.assertIn(">Added<", thead)
+
+    def test_adr0001_s1_failure_added_single_line_when_squeezed(self):
+        """ADR-0001 S1 Failure that matters: Added stays single-line; does not claim leftover."""
+        css = _read_template("partials/dashboard_skills.css")
+        added_body = self._skills_added_column_shrink_body(css)
+        self.assertIn("width: 1%", added_body)
+        self.assertIn("white-space: nowrap", added_body)
+        self.assertNotIn("width: 100%", added_body)
+        thead = re.search(r"<thead>.*?</thead>", self.table_html, flags=re.DOTALL).group(0)
+        self.assertIn(">Added<", thead)
+        self.assertIn(">2024-06-01</td>", self.table_html)
+        self.assertIn(">—</td>", self.table_html)
+
+    def test_adr0001_s3_success_leftover_and_chrome_contracts(self):
+        """ADR-0001 S3 Success: Added single-line; Skill leftover; sticky/scroll/center/sort hold."""
+        css = _read_template("partials/dashboard_skills.css")
+        added_body = self._skills_added_column_shrink_body(css)
+        self.assertIn("width: 1%", added_body)
+        self.assertIn("white-space: nowrap", added_body)
+        name_body = _css_rule_body(
+            css,
+            r"\.skills-table th:nth-child\(6\),\s*"
+            r"\.skills-table td:nth-child\(6\)",
+        )
+        self.assertIn("width: 100%", name_body)
+        shrink_body = _css_rule_body(
+            css,
+            r"\.skills-table th:nth-child\(-n\+4\),\s*"
+            r"\.skills-table td:nth-child\(-n\+4\)",
+        )
+        self.assertIn("text-align: center", shrink_body)
+        action_body = _css_rule_body(
+            css,
+            r"\.skills-table th\.skills-action,\s*"
+            r"\.skills-table td\.skills-action",
+        )
+        self.assertIn("text-align: center", action_body)
+        th_css_idx = self.html.index(".skills-table th {")
+        self.assertIn("position: sticky", self.html[th_css_idx : th_css_idx + 200])
+        self.assertIn('class="skills-table-scroll"', self.html)
+        scroll_css_idx = self.html.index(".skills-table-scroll")
+        self.assertIn("overflow: auto", self.html[scroll_css_idx : scroll_css_idx + 200])
+        thead = re.search(r"<thead>.*?</thead>", self.table_html, flags=re.DOTALL).group(0)
+        self.assertRegex(
+            thead,
+            r">Added<span class=\"skills-sort-indicator\"",
+        )
+        self.assertIn('data-sort-key="added_at"', thead)
+        self.assertIn(">2024-01-01</td>", self.table_html)
+        self.assertIn(">—</td>", self.table_html)
+
+    def test_adr0001_s3_failure_chrome_holds_when_squeezed(self):
+        """ADR-0001 S3 Failure that matters: Added single-line; sticky/scroll/center/sort hold."""
+        css = _read_template("partials/dashboard_skills.css")
+        added_body = self._skills_added_column_shrink_body(css)
+        self.assertIn("width: 1%", added_body)
+        self.assertIn("white-space: nowrap", added_body)
+        shrink_body = _css_rule_body(
+            css,
+            r"\.skills-table th:nth-child\(-n\+4\),\s*"
+            r"\.skills-table td:nth-child\(-n\+4\)",
+        )
+        self.assertIn("text-align: center", shrink_body)
+        action_body = _css_rule_body(
+            css,
+            r"\.skills-table th\.skills-action,\s*"
+            r"\.skills-table td\.skills-action",
+        )
+        self.assertIn("text-align: center", action_body)
+        th_css_idx = self.html.index(".skills-table th {")
+        self.assertIn("position: sticky", self.html[th_css_idx : th_css_idx + 200])
+        self.assertIn('class="skills-table-scroll"', self.html)
+        scroll_css_idx = self.html.index(".skills-table-scroll")
+        self.assertIn("overflow: auto", self.html[scroll_css_idx : scroll_css_idx + 200])
+        thead = re.search(r"<thead>.*?</thead>", self.table_html, flags=re.DOTALL).group(0)
+        self.assertIn(">Added<", thead)
+        self.assertIn('data-sort-key="added_at"', thead)
+        self.assertIn(">2024-06-01</td>", self.table_html)
+        self.assertIn(">—</td>", self.table_html)
+
     def test_skills_row_highlight_classes_wired(self):
         bar_body = _extract_js_function_body(self.html, "updateSkillsBulkBar")
         self.assertIn("syncSkillRowHighlights", bar_body)

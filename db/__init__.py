@@ -91,6 +91,7 @@ _EXPORTS = {
     "append_applied_job_raw_text": "mutations",
     "set_job_cover_letter": "mutations",
     "set_job_cover_letter_requested": "mutations",
+    "update_job_cover_letter_text": "mutations",
     "set_job_feedback": "mutations",
     "set_job_viewed": "mutations",
     "set_job_applied": "mutations",

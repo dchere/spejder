@@ -14,6 +14,7 @@ Currently encapsulates the heavy logic for NLP. Could be refactored further into
 **Detection:**
 - FastText `lid.176` (`language_checker_model_path`) predicts the top language label.
 - `translation_source_language` returns a configured source language code when FastText confidence ≥ `language_checker_threshold`; other languages pass through untranslated.
+- Cover-letter language for voice mining (ADR-0003) uses the same checker from letter text only; low-confidence/unknown and out-of-set languages are excluded — [ADR-0003](../docs/adr/0003-external-ai-bootstrap-portrait-and-voice.md).
 
 **Translation models (profile):**
 - `language_translation_model_1/2/3` + `language_translation_source_1/2/3` — up to three MarianMT source→English models bound to FastText language codes (init requires at least one valid pair; each model path must have a paired source; duplicate source codes are rejected)

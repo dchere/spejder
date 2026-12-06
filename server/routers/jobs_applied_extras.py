@@ -8,8 +8,8 @@ from spejder.db import (
     append_applied_job_raw_text,
     clear_job_skills_for_job,
     get_all_applied_jobs,
-    set_job_cover_letter,
     set_job_cover_letter_requested,
+    update_job_cover_letter_text,
 )
 from spejder.llm import LocalLLM
 from spejder.server.context import ServerRuntime, get_runtime
@@ -131,14 +131,15 @@ def api_applied_cover_letter(
     if not text:
         return JSONResponse(status_code=400, content={"ok": False, "error": "text is required"})
 
-    saved = set_job_cover_letter(runtime.db_path, req.job_id, text)
-    print(f"API: set_job_cover_letter job_id={req.job_id} saved={saved}")
+    # Editable after first save (ADR-0003): always bump job updated_at for day windows.
+    saved = update_job_cover_letter_text(runtime.db_path, req.job_id, text)
+    print(f"API: update_job_cover_letter_text job_id={req.job_id} saved={saved}")
     if not saved:
         return JSONResponse(
             status_code=400,
             content={
                 "ok": False,
-                "error": "job not found, not applied, cover letter not requested, or already saved",
+                "error": "job not found",
             },
         )
     runtime.queue_dashboard_rebuild(reason=f"cover letter job {req.job_id}")

@@ -362,17 +362,18 @@ class DashboardCardsTest(unittest.TestCase):
         )
         self.assertNotIn("Applied:", html)
 
-    def test_build_job_cards_saved_cover_letter_shows_viewer(self):
+    def test_build_job_cards_saved_cover_letter_stays_editable(self):
         html = _build_job_cards(
             [_applied_card_item(cover_letter="Dear hiring manager,\nThanks.")],
             card_panel="applied",
         )
-        self.assertIn('class="cover-letter-viewer"', html)
-        self.assertIn('class="cover-letter-saved-text"', html)
+        self.assertIn("cover-letter-input", html)
+        self.assertIn("saveCoverLetter", html)
+        self.assertIn('class="cover-letter-text"', html)
         self.assertIn("Dear hiring manager,\nThanks.", html)
         self.assertIn('type="checkbox" checked disabled', html)
-        self.assertNotIn("cover-letter-input", html)
-        self.assertNotIn("saveCoverLetter", html)
+        self.assertNotIn("cover-letter-viewer", html)
+        self.assertNotIn("cover-letter-saved-text", html)
 
     def test_build_job_cards_empty_cover_letter_no_viewer(self):
         html = _build_job_cards(
@@ -403,15 +404,17 @@ class DashboardCardsTest(unittest.TestCase):
         self.assertNotIn("<script>alert(1)</script>", html)
         self.assertNotIn(" A & B", html)
 
-    def test_build_job_cards_saved_cover_letter_viewer_on_interview_stopped(self):
+    def test_build_job_cards_saved_cover_letter_editable_on_interview_stopped(self):
         for panel in ("interview", "stopped"):
             with self.subTest(panel=panel):
                 html = _build_job_cards(
                     [_applied_card_item(cover_letter="Saved letter body")],
                     card_panel=panel,
                 )
-                self.assertIn('class="cover-letter-viewer"', html)
+                self.assertIn("cover-letter-input", html)
+                self.assertIn("saveCoverLetter", html)
                 self.assertIn("Saved letter body", html)
+                self.assertNotIn("cover-letter-viewer", html)
 
     def test_render_clamps_not_relevant_total_to_embedded_cards(self):
         """N must not be below cards on the tab when a stale non-hidden-only total is passed."""

@@ -46,14 +46,25 @@
             .toolbar-action-group { display: inline-flex; align-items: center; gap: 6px; }
             .regenerate-status, .tab-refresh-status { font-size: 12px; color: #555; align-self: center; max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
             .regenerate-status:empty { display: none; }
-            .portrait-wrap { background: #fff; border: 1px solid #ddd; border-radius: 10px; padding: 12px; }
+            /* :not(.hidden) so display:flex does not override chrome `.hidden` (same as skills/companies). */
+            .portrait-wrap:not(.hidden) {
+                background: #fff;
+                border: 1px solid #ddd;
+                border-radius: 10px;
+                padding: 12px;
+                display: flex;
+                flex-direction: column;
+                gap: 16px;
+            }
+            .portrait-card { border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; background: #fafbfd; }
+            .portrait-card-title { margin: 0 0 8px 0; font-size: 15px; font-weight: 600; color: #1a1a1a; }
             .portrait-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
             .portrait-btn { border: 1px solid #0a58ca; color: #0a58ca; background: #fff; border-radius: 6px; padding: 6px 10px; cursor: pointer; }
             .portrait-btn:disabled { opacity: 0.55; cursor: not-allowed; }
             .portrait-save-btn { border-color: #198754; color: #198754; }
             .portrait-status { font-size: 12px; color: #555; }
             .portrait-empty { margin: 0 0 12px 0; font-size: 13px; color: #555; }
-            .portrait-editor { width: 100%; min-height: 360px; resize: vertical; border: 1px solid #c9d6f0; border-radius: 6px; padding: 8px; font-size: 13px; font-family: monospace; box-sizing: border-box; }
+            .portrait-editor { width: 100%; min-height: 180px; resize: vertical; border: 1px solid #c9d6f0; border-radius: 6px; padding: 8px; font-size: 13px; font-family: monospace; box-sizing: border-box; }
             .portrait-diff-wrap { margin-bottom: 12px; border: 1px solid #ddd; border-radius: 8px; overflow: auto; max-height: 280px; }
             .portrait-diff-wrap.hidden { display: none; }
             .portrait-diff { margin: 0; padding: 8px; font-size: 12px; font-family: monospace; white-space: pre-wrap; word-break: break-word; }
@@ -144,18 +155,22 @@
         {% include "partials/dashboard_companies_avoid_modal.html" %}
         <section id="panel-edited-today" class="grid hidden">{{ viewed_today_cards }}</section>
         <section id="panel-portrait" class="portrait-wrap hidden">
-            <div class="portrait-toolbar">
-                <button id="btn-portrait-generate" class="portrait-btn" type="button" onclick="regeneratePortrait(this)">Regenerate portrait</button>
-                <button id="btn-portrait-save" class="portrait-btn portrait-save-btn" type="button" onclick="savePortrait(this)">Save portrait</button>
-                <span id="portrait-status" class="portrait-status"></span>
-            </div>
-            {% if not has_portrait %}
-            <p class="portrait-empty">No portrait yet. Add CV text, skills, or applied jobs, then Regenerate portrait.</p>
-            {% endif %}
-            <div id="portrait-diff-wrap" class="portrait-diff-wrap hidden">
-                <div id="portrait-diff"></div>
-            </div>
-            <textarea id="portrait-editor" class="portrait-editor">{{ portrait_text }}</textarea>
+            {% for block in bootstrap_blocks %}
+            <article class="portrait-card" data-block="{{ block.id }}">
+                <h3 class="portrait-card-title">{{ block.title }}</h3>
+                <div class="portrait-toolbar">
+                    <button class="portrait-btn btn-block-generate" type="button" onclick="bootstrapBlockGenerate(this)">Generate</button>
+                    <button class="portrait-btn btn-block-update" type="button" {% if not block.update_enabled %}disabled aria-description="{{ block.update_hint }}"{% endif %} onclick="bootstrapBlockUpdate(this)">Update</button>
+                    <button class="portrait-btn portrait-save-btn btn-block-save" type="button" {% if not block.save_enabled %}disabled{% endif %} onclick="bootstrapBlockSave(this)">Save</button>
+                    <button class="portrait-btn btn-block-copy" type="button" onclick="bootstrapBlockCopy(this)">Copy</button>
+                    <span class="portrait-status block-status" aria-live="polite"></span>
+                </div>
+                <div class="portrait-diff-wrap block-diff-wrap hidden">
+                    <div class="portrait-diff block-diff"></div>
+                </div>
+                <textarea class="portrait-editor block-editor" {% if block.id == 'portrait' %}id="portrait-editor"{% endif %}>{{ block.text }}</textarea>
+            </article>
+            {% endfor %}
         </section>
         {% include "partials/profile_panel.html" %}
 
@@ -179,9 +194,9 @@
             const panelCompanies = document.getElementById('panel-companies');
             const panelPortrait = document.getElementById('panel-portrait');
             const portraitEditor = document.getElementById('portrait-editor');
-            const portraitDiffWrap = document.getElementById('portrait-diff-wrap');
-            const portraitDiff = document.getElementById('portrait-diff');
-            const portraitStatus = document.getElementById('portrait-status');
+            const portraitDiffWrap = null;
+            const portraitDiff = null;
+            const portraitStatus = null;
             const appliedStagePanels = [panelApplied, panelInterview, panelStopped];
             const softHideFilterPanels = [
                 panelRelevant, panelNotRelevant, panelApplied, panelInterview, panelStopped
@@ -189,6 +204,15 @@
             const showHiddenWrap = document.getElementById('show-hidden-wrap');
             const showHiddenCheckbox = document.getElementById('show-hidden');
             const SHOW_HIDDEN_KEY = 'spejder-show-hidden';
+            const bootstrapBlockState = {};
+            document.querySelectorAll('#panel-portrait article.portrait-card').forEach((card) => {
+                const id = card.getAttribute('data-block') || '';
+                const editor = card.querySelector('.block-editor');
+                bootstrapBlockState[id] = {
+                    committed: editor ? (editor.value || '') : '',
+                    draftPending: false,
+                };
+            });
             let portraitCommitted = portraitEditor ? portraitEditor.value : '';
             let portraitDraftPending = false;
             let currentMode = 'relevant';
@@ -316,9 +340,9 @@
             if (btnCompanies) btnCompanies.addEventListener('click', () => switchTab('companies'));
             btnEditedToday.addEventListener('click', () => switchTab('edited today'));
             btnPortrait.addEventListener('click', () => setMode('portrait'));
-            if (portraitEditor) {
-                portraitEditor.addEventListener('input', updatePortraitStatus);
-            }
+            document.querySelectorAll('#panel-portrait .block-editor').forEach((editor) => {
+                editor.addEventListener('input', updatePortraitStatus);
+            });
 
             async function setRelevant(jobId, isRelevant, inputEl) {
                 const signal = isRelevant ? 'relevant' : 'not relevant';

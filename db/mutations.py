@@ -7,6 +7,7 @@ from .mutations_content import (
     set_job_place,
     set_job_summary,
     set_job_title_english,
+    update_job_cover_letter_text,
 )
 from .mutations_pipeline import (
     _HIDDEN_CLEAR_IF_VIEWED_OR_APPLIED,

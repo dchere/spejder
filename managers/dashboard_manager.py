@@ -254,6 +254,12 @@ def _render_html_dashboard(
     companies_items = companies_items or []
     companies_table_html = _render_companies_table_html(companies_items)
 
+    from spejder.workflows.bootstrap_blocks import (
+        chrome_state,
+        configured_voice_languages,
+        display_block_text,
+        load_block_text,
+    )
     from spejder.workflows.user_portrait import (
         embed_portrait_for_textarea,
         load_portrait,
@@ -261,8 +267,36 @@ def _render_html_dashboard(
     )
 
     portrait_text = ""
+    bootstrap_blocks = []
     if runtime_profile is not None:
         portrait_text = load_portrait(portrait_file_path(runtime_profile))
+        block_specs = [
+            ("portrait", "Self-introduction"),
+            ("reflection", "Reflection"),
+        ]
+        for lang in configured_voice_languages(runtime_profile):
+            label = "English" if lang == "en" else lang
+            block_specs.append((f"voice:{lang}", f"Voice ({label})"))
+        for block_id, block_title in block_specs:
+            # Empty voice → canonical sorry placeholder on page open (S5); file stays empty.
+            # Use block_title — do not shadow the dashboard page `title` parameter.
+            text = display_block_text(block_id, runtime_profile)
+            chrome = chrome_state(block_id, runtime_profile, textarea=text)
+            if (
+                block_id.startswith("voice:")
+                and not load_block_text(block_id, runtime_profile).strip()
+            ):
+                chrome["save_enabled"] = False
+            bootstrap_blocks.append(
+                {
+                    "id": block_id,
+                    "title": block_title,
+                    "text": embed_portrait_for_textarea(text),
+                    "update_enabled": bool(chrome.get("update_enabled")),
+                    "update_hint": chrome.get("update_hint") or "",
+                    "save_enabled": bool(chrome.get("save_enabled")),
+                }
+            )
     textarea_portrait_text = embed_portrait_for_textarea(portrait_text)
 
     template = jinja_env.get_template("dashboard.html")
@@ -293,6 +327,7 @@ def _render_html_dashboard(
         skills_empty_added_at_sort=SKILLS_EMPTY_ADDED_AT_SORT,
         portrait_text=textarea_portrait_text,
         has_portrait=bool(portrait_text.strip()),
+        bootstrap_blocks=bootstrap_blocks,
         report_mtime=_SPEJDER_REPORT_MTIME_PLACEHOLDER,
     )
 

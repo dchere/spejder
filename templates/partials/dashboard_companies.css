@@ -22,7 +22,7 @@
             }
             .companies-table { width: 100%; border-collapse: separate; border-spacing: 0; min-width: 920px; }
             .companies-table th, .companies-table td { border-bottom: 1px solid #eee; text-align: left; padding: 8px; font-size: 13px; }
-            /* Checkbox cols (select…Avoid): content-sized; Company (5th) absorbs leftover. */
+            /* Checkbox cols (select…Avoid): content-sized; Company (5th) absorbs leftover; Added (6th) shrink-wraps separately. */
             .companies-table th:nth-child(-n+3),
             .companies-table td:nth-child(-n+3) {
                 width: 1%;
@@ -45,6 +45,12 @@
             }
             .companies-table th:nth-child(5),
             .companies-table td:nth-child(5) { width: 100%; }
+            /* Added (6th): same shrink family as checkbox cols; sized for YYYY-MM-DD / em dash. */
+            .companies-table th:nth-child(6),
+            .companies-table td:nth-child(6) {
+                width: 1%;
+                white-space: nowrap;
+            }
             .companies-table th {
                 background: #fafafa;
                 font-weight: 700;

@@ -45,6 +45,7 @@ Core orchestration for CLI commands, GUI background sync, and heavy multi-step p
 | `llm_utils.py` | CLI LLM init helpers |
 | `summarization.py` | File/folder summarization commands |
 | `user_portrait.py` | User portrait context, LLM generation, diff, file I/O |
+| `bootstrap_blocks.py` (+ `_store` / `_prepare`) | Self-introduction / Reflection ([ADR-0006](docs/adr/0006-self-introduction-and-reflection.md); [ADR-0007](docs/adr/0007-self-introduction-no-filler-hard-fail-vs-slice-skip.md) SI no filler / hard-fail vs slice-skip / context-fit hard-bound·mine·drop accents + hard-fail cues; [ADR-0008](docs/adr/0008-reflection-no-invented-bucket-hard-fail-vs-slice-skip.md) Reflection no invented bucket / hard-fail vs slice-skip) and remaining voice ([ADR-0003](docs/adr/0003-external-ai-bootstrap-portrait-and-voice.md)) bootstrap blocks — see [bootstrap_blocks.md](workflows/bootstrap_blocks.md) |
 | `career_alert_artifacts.py` | CLI list/disable/enable/promote for career-alert format artifacts |
 
 **Context:**

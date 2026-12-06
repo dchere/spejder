@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from spejder.config import AppConfig
 from spejder.db import (
+    COMPANY_FLAG_AVOID,
     COMPANY_FLAG_PROMOTE,
     COMPANY_FLAG_PROMOTE_TOUCHED,
     company_has_flag,
@@ -137,21 +138,85 @@ class CompanyPromoteFlagBitsTest(unittest.TestCase):
         self.assertEqual(COMPANY_FLAG_PROMOTE, 1)
         self.assertEqual(COMPANY_FLAG_PROMOTE_TOUCHED, 2)
 
-    def test_merge_promote_or_and_disagree_touched(self):
-        self.assertEqual(
-            merge_promote_flags([COMPANY_FLAG_PROMOTE, 0]),
-            COMPANY_FLAG_PROMOTE | COMPANY_FLAG_PROMOTE_TOUCHED,
+    def test_adr0002_s1_success_manual_promote_off_survives(self):
+        """ADR-0002 S1 Success: Touched Promote-off beats untouched Promote-on."""
+        result = merge_promote_flags(
+            [COMPANY_FLAG_PROMOTE_TOUCHED, COMPANY_FLAG_PROMOTE]
         )
-        self.assertEqual(
-            merge_promote_flags([COMPANY_FLAG_PROMOTE, COMPANY_FLAG_PROMOTE]),
-            COMPANY_FLAG_PROMOTE,
+        self.assertFalse(company_has_flag(result, COMPANY_FLAG_PROMOTE))
+        self.assertTrue(company_has_flag(result, COMPANY_FLAG_PROMOTE_TOUCHED))
+
+    def test_adr0002_s1_failure_manual_promote_off_survives_many_untouched(self):
+        """ADR-0002 S1 Failure that matters: Touched Promote-off beats many untouched Promote-on."""
+        result = merge_promote_flags(
+            [
+                COMPANY_FLAG_PROMOTE_TOUCHED,
+                COMPANY_FLAG_PROMOTE,
+                COMPANY_FLAG_PROMOTE,
+            ]
         )
-        self.assertEqual(
-            merge_promote_flags(
-                [COMPANY_FLAG_PROMOTE_TOUCHED, COMPANY_FLAG_PROMOTE]
-            ),
-            COMPANY_FLAG_PROMOTE | COMPANY_FLAG_PROMOTE_TOUCHED,
+        self.assertFalse(company_has_flag(result, COMPANY_FLAG_PROMOTE))
+        self.assertTrue(company_has_flag(result, COMPANY_FLAG_PROMOTE_TOUCHED))
+
+    def test_adr0002_s2_success_manual_promote_on_survives(self):
+        """ADR-0002 S2 Success: Touched Promote-on beats untouched Promote-off."""
+        result = merge_promote_flags(
+            [COMPANY_FLAG_PROMOTE | COMPANY_FLAG_PROMOTE_TOUCHED, 0]
         )
+        self.assertTrue(company_has_flag(result, COMPANY_FLAG_PROMOTE))
+        self.assertTrue(company_has_flag(result, COMPANY_FLAG_PROMOTE_TOUCHED))
+
+    def test_adr0002_s2_failure_manual_promote_on_survives_many_untouched(self):
+        """ADR-0002 S2 Failure that matters: Touched Promote-on beats many untouched Promote-off."""
+        result = merge_promote_flags(
+            [COMPANY_FLAG_PROMOTE | COMPANY_FLAG_PROMOTE_TOUCHED, 0, 0]
+        )
+        self.assertTrue(company_has_flag(result, COMPANY_FLAG_PROMOTE))
+        self.assertTrue(company_has_flag(result, COMPANY_FLAG_PROMOTE_TOUCHED))
+
+    def test_adr0002_s3_success_untouched_disagree_marks_touched(self):
+        """ADR-0002 S3 Success: Untouched Promote disagreement → Promote on, Touched on."""
+        result = merge_promote_flags([COMPANY_FLAG_PROMOTE, 0])
+        self.assertTrue(company_has_flag(result, COMPANY_FLAG_PROMOTE))
+        self.assertTrue(company_has_flag(result, COMPANY_FLAG_PROMOTE_TOUCHED))
+
+    def test_adr0002_s3_failure_untouched_all_off_leaves_touched_off(self):
+        """ADR-0002 S3 Failure that matters: Untouched all Promote-off → both off."""
+        result = merge_promote_flags([0, 0])
+        self.assertFalse(company_has_flag(result, COMPANY_FLAG_PROMOTE))
+        self.assertFalse(company_has_flag(result, COMPANY_FLAG_PROMOTE_TOUCHED))
+
+    def test_adr0002_s3_agreement_untouched_all_on_leaves_touched_off(self):
+        """ADR-0002 S3 (empty / agreement): Untouched all Promote-on → Promote on, Touched off."""
+        result = merge_promote_flags(
+            [COMPANY_FLAG_PROMOTE, COMPANY_FLAG_PROMOTE]
+        )
+        self.assertTrue(company_has_flag(result, COMPANY_FLAG_PROMOTE))
+        self.assertFalse(company_has_flag(result, COMPANY_FLAG_PROMOTE_TOUCHED))
+
+    def test_adr0002_s4_success_avoid_ors_across_participants(self):
+        """ADR-0002 S4 Success: Avoid disagreement → survivor Avoid on."""
+        result = merge_promote_flags([COMPANY_FLAG_AVOID, 0])
+        self.assertTrue(company_has_flag(result, COMPANY_FLAG_AVOID))
+
+    def test_adr0002_s4_failure_avoid_stays_off_under_promote_touch_rules(self):
+        """ADR-0002 S4 Failure that matters: All Avoid-off stays off under Promote/Touched merge."""
+        result = merge_promote_flags(
+            [COMPANY_FLAG_PROMOTE_TOUCHED, COMPANY_FLAG_PROMOTE]
+        )
+        self.assertFalse(company_has_flag(result, COMPANY_FLAG_AVOID))
+
+    def test_adr0002_s5_conflict_touched_promote_ors_among_touched(self):
+        """ADR-0002 S5 Conflict: Touched Promote disagreement ORs among touched only."""
+        result = merge_promote_flags(
+            [
+                COMPANY_FLAG_PROMOTE | COMPANY_FLAG_PROMOTE_TOUCHED,
+                COMPANY_FLAG_PROMOTE_TOUCHED,
+                COMPANY_FLAG_PROMOTE,  # untouched; must not change touched OR
+            ]
+        )
+        self.assertTrue(company_has_flag(result, COMPANY_FLAG_PROMOTE))
+        self.assertTrue(company_has_flag(result, COMPANY_FLAG_PROMOTE_TOUCHED))
 
 
 class CompanyPromoteAutomationTest(unittest.TestCase):

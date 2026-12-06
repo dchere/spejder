@@ -32,7 +32,7 @@ def companies_flags_column_missing(cur) -> bool:
 
 
 def merge_promote_flags(participant_flags: list[int]) -> int:
-    """Merge: Promote=OR; touched if any touched or Promote disagreed; Avoid=OR."""
+    """Merge per ADR-0002: Promote prefers Touched; Avoid=OR of all."""
     if not participant_flags:
         return 0
     values = [int(f or 0) for f in participant_flags]
@@ -41,9 +41,16 @@ def merge_promote_flags(participant_flags: list[int]) -> int:
         company_has_flag(f, COMPANY_FLAG_PROMOTE_TOUCHED) for f in values
     ]
     avoid = any(company_has_flag(f, COMPANY_FLAG_AVOID) for f in values)
-    promote = any(promote_bits)
-    disagreed = any(promote_bits) and not all(promote_bits)
-    touched = any(touched_bits) or disagreed
+    any_touched = any(touched_bits)
+    if any_touched:
+        promote = any(
+            promote for promote, touched in zip(promote_bits, touched_bits) if touched
+        )
+        touched = True
+    else:
+        promote = any(promote_bits)
+        disagreed = any(promote_bits) and not all(promote_bits)
+        touched = disagreed
     flags = 0
     if promote:
         flags = with_flag(flags, COMPANY_FLAG_PROMOTE, True)
