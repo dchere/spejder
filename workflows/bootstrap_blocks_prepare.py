@@ -62,6 +62,14 @@ _PRESERVE_INSTRUCTION = (
 )
 
 
+def _join_soft_notes(*parts: str) -> str:
+    """Join soft-note fragments with '. '; drop empties; one trailing period."""
+    cleaned = [p.strip().rstrip(".") for p in parts if (p or "").strip()]
+    if not cleaned:
+        return ""
+    return ". ".join(cleaned) + "."
+
+
 class BootstrapBlockPrepareError(RuntimeError):
     """Shared base for Self-introduction / Reflection prepare hard-fail errors."""
 
@@ -244,8 +252,19 @@ def _build_voice_prompt(
     return "\n\n".join(parts)
 
 
+# ADR-0006 Decision 5.3: soft scrub skips tokens shorter than this so short
+# function words (I/am/to/of/a/the/with/my) are never wiped as strip tokens.
+_SOFT_SCRUB_MIN_TOKEN_LEN = 5
+
+
 def _extract_letter_strip_tokens(letter: str, *, company: str = "", title: str = "") -> set[str]:
-    """Employer / contact / role tokens to strip from prep feed and final Copy."""
+    """Contact and employer-name tokens for soft scrub (not roles / titles).
+
+    Soft scrub is hygiene only (ADR-0006): contacts + employer names. Role /
+    applying-for fragments are quality-mine's job — extracting them here would
+    punch mid-word holes (e.g. Lead → leadership) or strip roles from meta-cover.
+    """
+    del title  # roles/titles are not soft-scrub tokens
     tokens: set[str] = set()
     text = letter or ""
     if company.strip():
@@ -258,24 +277,21 @@ def _extract_letter_strip_tokens(letter: str, *, company: str = "", title: str =
     ):
         tokens.add(match.group(1))
     for match in re.finditer(
-        r"(?i)(?:applying\s+for|role)\s+([A-Za-z][\w-]*)",
-        text,
-    ):
-        tokens.add(match.group(1))
-    for match in re.finditer(
         r"(?i)(?:applying\s+for\s+\S+\s+at)\s+([A-Za-z][\w.&-]*)",
         text,
     ):
+        # Employer after "applying for <role> at <employer>" — not the role fragment.
         tokens.add(match.group(1))
-    # Job title only when the letter actually names it (avoid scrubbing generic titles).
-    if title.strip() and re.search(rf"(?i)\b{re.escape(title.strip())}\b", text):
-        tokens.add(title.strip())
-    return {t for t in tokens if t}
+    return {
+        t
+        for t in tokens
+        if t and len(t) >= _SOFT_SCRUB_MIN_TOKEN_LEN
+    }
 
 
 def _word_bound_scrub_token(text: str, token: str) -> str:
     """Strip ``token`` only at word boundaries (no mid-word holes in unrelated words)."""
-    if not token:
+    if not token or len(token) < _SOFT_SCRUB_MIN_TOKEN_LEN:
         return text
     return re.sub(rf"(?i)\b{re.escape(token)}\b", " ", text)
 
@@ -328,8 +344,13 @@ def _merge_english_letters_into_meta_cover(english_letters: list[str]) -> str:
     return "\n".join(kept).strip()
 
 
-def _scrub_meta_cover(text: str, strip_tokens: set[str]) -> str:
-    """Scrub contacts/employer/role from synthesized meta-cover (word-bound; no delimiter dump)."""
+def _soft_scrub_contacts_employer(text: str, strip_tokens: set[str]) -> str:
+    """Minimal soft scrub: contacts and employer names only (ADR-0006 Decision 5.3).
+
+    No role-fragment / applying-for hole patterns. Min token length applied via
+    ``_word_bound_scrub_token``. Same class runs on meta-cover and after the
+    Self-introduction draft for Copy safety.
+    """
     out = text or ""
     out = re.sub(r"\b[\w.+-]+@[\w.-]+\.\w+\b", " ", out)
     out = re.sub(
@@ -338,18 +359,10 @@ def _scrub_meta_cover(text: str, strip_tokens: set[str]) -> str:
         out,
         flags=re.IGNORECASE,
     )
-    # Salutation phrase only — not the whole line (translation may flatten newlines).
-    out = re.sub(
-        r"(?i)\bdear\b(?:\s+\w+){0,8}\s*,",
-        " ",
-        out,
-    )
+    # Raw-letter body marker (not person-claim content).
     out = re.sub(r"\bRAW_LETTER\w*\b", " ", out, flags=re.IGNORECASE)
-    # Drop "I am applying for <role>" as a unit before token scrub (avoids lone "I am").
-    out = re.sub(r"(?i)\bi am applying for\s+\S+", " ", out)
     for token in sorted(strip_tokens, key=len, reverse=True):
         out = _word_bound_scrub_token(out, token)
-    out = re.sub(r"(?i)\bapplying for\b\s*[.,]?", " ", out)
     out = re.sub(r"[ \t]+", " ", out)
     out = re.sub(r"\n{3,}", "\n\n", out)
     lines: list[str] = []
@@ -363,15 +376,137 @@ def _scrub_meta_cover(text: str, strip_tokens: set[str]) -> str:
     return "\n".join(lines).strip()
 
 
+def _scrub_meta_cover(text: str, strip_tokens: set[str]) -> str:
+    """Soft-scrub synthesized meta-cover (contacts/employer hygiene only)."""
+    return _soft_scrub_contacts_employer(text, strip_tokens)
+
+
+# Clause boundaries that end an applied-for title (do not consume following prose).
+_APPLYING_FOR_TITLE_BOUNDARY = (
+    r"at|because|where|that|which|who|when|while|since|after|before|as|if|with|"
+    r"and|but|or"
+)
+# Short title-token run: words that are not clause boundaries (no '.' — clause end).
+_APPLYING_FOR_TITLE_TOKEN = (
+    rf"(?!(?:{_APPLYING_FOR_TITLE_BOUNDARY})\b)[A-Za-z][\w&/-]*"
+)
+_APPLYING_FOR_ROLE_SPAN = (
+    rf"{_APPLYING_FOR_TITLE_TOKEN}(?:\s+{_APPLYING_FOR_TITLE_TOKEN}){{0,5}}"
+)
+
+
+def _strip_letter_chrome_phrases(text: str) -> str:
+    """Remove letter intro / applied-for / ending / placeholder phrases in place.
+
+    Surgical chrome spans (not whole-sentence wipes) so flattened letters that
+    mix person claims with chrome still keep experience/interests/characteristics.
+    Applied-for roles strip a short title-token run that stops at clause
+    boundaries (at/because/where/…) — not arbitrary following prose.
+    """
+    out = text or ""
+    out = re.sub(r"\[.*?\]", " ", out)
+    out = re.sub(r"(?i)\b\w*placeholder\w*\b", " ", out)
+    out = re.sub(r"(?i)\bdear\b(?:\s+\w+){0,10}\s*,?", " ", out)
+    # Surgical intro spans — do not delete leading person-claim text in the sentence.
+    out = re.sub(
+        r"(?i)\bi open every letter\b[^.!?\n]*[.!]?",
+        " ",
+        out,
+    )
+    out = re.sub(
+        r"(?i)\bi am writing (?:to|because)\b[^.!?\n]*[.!]?",
+        " ",
+        out,
+    )
+    out = re.sub(
+        r"(?i)\bi am excited to apply\b[^.!?\n]*[.!]?",
+        " ",
+        out,
+    )
+    # Applied-for role: short title run / generic head; stop at clause boundaries.
+    out = re.sub(
+        rf"(?i)\bi am(?:\s+\S+){{0,4}}\s+applying for\s+(?:{_APPLYING_FOR_ROLE_SPAN})"
+        r"(?:\s*[.,;:])?",
+        " ",
+        out,
+    )
+    out = re.sub(
+        rf"(?i)\bapplying for\s+(?:{_APPLYING_FOR_ROLE_SPAN})(?:\s*[.,;:])?",
+        " ",
+        out,
+    )
+    out = re.sub(
+        r"(?i)\bthank you for your consideration\b[^.!?\n]*[.!]?",
+        " ",
+        out,
+    )
+    out = re.sub(
+        r"(?i)\bbest regards\b[^.!?\n]*[.!]?",
+        " ",
+        out,
+    )
+    out = re.sub(r"(?i)^\s*(?:thanks|regards)\b[^.!?\n]*[.!]?", " ", out, flags=re.M)
+    out = re.sub(
+        r"(?i)\b(?:e-?mail|phone|tel|contact|call me at)\b[:\s]*\S*",
+        " ",
+        out,
+    )
+    # Orphan glue after mid-sentence chrome strip (incl. leftover clause heads).
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    out = re.sub(r" +([.,;:])", r"\1", out)
+    out = re.sub(r"(?i)\bi am\s*[.,;:](?=\s|$)", " ", out)
+    out = re.sub(
+        rf"(?i)(?:^|(?<=[.!?]\s)|(?<=\n))\s*"
+        rf"(?:{_APPLYING_FOR_TITLE_BOUNDARY})\b\s*",
+        " ",
+        out,
+    )
+    return out
+
+
+def _unit_is_residual_letter_chrome(unit: str) -> bool:
+    """True when a unit is empty or still pure letter chrome after phrase strip."""
+    text = (unit or "").strip()
+    if not text:
+        return True
+    if re.fullmatch(r"(?i)(?:thanks|regards|dear)[,.]?", text):
+        return True
+    if re.search(r"(?i)\bapplying for\b", text):
+        return True
+    if re.search(r"(?i)\bopen every letter\b", text):
+        return True
+    if re.search(r"(?i)\bthank you for your consideration\b|\bbest regards\b", text):
+        return True
+    return bool(
+        re.search(r"\[.*?\]", text) or re.search(r"(?i)\bplaceholder\b", text)
+    )
+
+
+def _quality_mine_person_claims(meta_cover: str) -> str:
+    """Always-on quality mine: person claims from a non-empty meta-cover (ADR-0006 5.4).
+
+    Omits letter intros, applied-for roles, standard letter endings, and contacts.
+    Keeps experience, interests, and characteristics. Distinct from ADR-0007 fit mine.
+    """
+    stripped = _strip_letter_chrome_phrases(meta_cover)
+    kept: list[str] = []
+    for unit in _merge_units(stripped):
+        if _unit_is_residual_letter_chrome(unit):
+            continue
+        kept.append(unit)
+    return "\n".join(kept).strip()
+
+
 def _letter_accents(
     db_path: str,
     since_day: date | None,
     profile: AppConfig,
-) -> tuple[list[str], set[str], bool]:
-    """Translate → merge → scrub letter accents.
+) -> tuple[list[str], set[str], bool, str]:
+    """Translate → merge → soft scrub → always quality-mine letter accents.
 
-    Returns ``(accents, strip_tokens, had_nonempty_letters_before_prep)``.
-    Accents is empty or a single-element list with the pruned meta-cover.
+    Returns ``(accents, strip_tokens, had_nonempty_letters_before_prep, meta_cover)``.
+    Accents is empty or a single-element list with the quality-mined person-claims feed.
+    ``meta_cover`` is the post–soft-scrub synthesized letter (may be empty).
     """
     rows = get_all_applied_jobs(db_path, limit=0)
     raw_letters: list[str] = []
@@ -391,7 +526,7 @@ def _letter_accents(
         )
         raw_letters.append(letter)
     if not raw_letters:
-        return [], strip_tokens, False
+        return [], strip_tokens, False, ""
     set_progress_phase("portrait", PHASE_TRANSLATING_LETTERS)
     english_letters = [
         _translate_letter_to_english(letter, profile) for letter in raw_letters
@@ -400,21 +535,29 @@ def _letter_accents(
     set_progress_phase("portrait", PHASE_MERGING_META_COVER)
     merged = _merge_english_letters_into_meta_cover(english_letters)
     set_progress_phase("portrait", PHASE_SCRUBBING)
-    scrubbed = _scrub_meta_cover(merged, strip_tokens)
-    if not scrubbed.strip():
-        return [], strip_tokens, True
-    return [scrubbed], strip_tokens, True
+    meta_cover = _scrub_meta_cover(merged, strip_tokens)
+    if not meta_cover.strip():
+        return [], strip_tokens, True, ""
+    mined = _quality_mine_person_claims(meta_cover)
+    if not mined.strip():
+        return [], strip_tokens, True, meta_cover
+    return [mined], strip_tokens, True, meta_cover
 
 
 def _scrub_self_introduction_draft(draft: str, strip_tokens: set[str]) -> str:
-    """Remove employer, contact, and role strings from accepted Self-introduction text."""
-    out = draft or ""
-    out = re.sub(r"\b[\w.+-]+@[\w.-]+\.\w+\b", " ", out)
-    for token in sorted(strip_tokens, key=len, reverse=True):
-        out = _word_bound_scrub_token(out, token)
-    out = re.sub(r"[ \t]+", " ", out)
-    out = re.sub(r"\n{3,}", "\n\n", out).strip()
-    return out
+    """Same soft-scrub class after SI draft for Copy safety (contacts/employer only)."""
+    return _soft_scrub_contacts_employer(draft, strip_tokens)
+
+
+def _strip_letter_chrome_from_draft(draft: str) -> str:
+    """Drop letter-to-employer chrome from accepted Self-introduction shape."""
+    stripped = _strip_letter_chrome_phrases(draft)
+    kept: list[str] = []
+    for unit in _merge_units(stripped):
+        if _unit_is_residual_letter_chrome(unit):
+            continue
+        kept.append(unit)
+    return "\n".join(kept).strip()
 
 
 def _collapse_delimiter_and_repeat_lines(text: str) -> str:
@@ -461,6 +604,7 @@ def _enforce_self_introduction_shape(
     text = "\n".join(lines).strip()
     text = _collapse_delimiter_and_repeat_lines(text)
     text = _scrub_self_introduction_draft(text, strip_tokens)
+    text = _strip_letter_chrome_from_draft(text)
     text = _third_person_subject_to_first(text).strip()
     if not text:
         raise SelfIntroductionPrepareError(
@@ -492,6 +636,9 @@ def _build_self_introduction_prompt(
         "Credibility: CV and Have outrank letter accents; when they conflict, "
         "prefer CV/Have over accents.",
         "Write in first-person free prose.",
+        "Do not write a letter-to-employer form or a cover letter to an employer.",
+        "Do not include standard letter endings/chrome (thanks, regards, sign-offs).",
+        "Do not use placeholders.",
         "Output ONLY the updated text (no preamble).",
     ]
     if preserve:
@@ -690,25 +837,25 @@ def _prepare_self_introduction(
     clear_pending_meta_cover(profile)
     prior = load_block_text("portrait", profile)
     since = last_generated_day("portrait", profile) if mode == "update" else None
-    accents, strip_tokens, had_letters_before_prep = _letter_accents(
+    accents, strip_tokens, had_letters_before_prep, meta_cover = _letter_accents(
         db_path, since, profile
     )
-    # ADR-0006 residual hard refuse: letters present before prep but prep emptied them.
-    # Distinct from ADR-0007 empty-before-prep slice skip (had_letters_before_prep False).
+    # Persist post–soft-scrub meta-cover (not the mined accent feed) for later Update.
+    if meta_cover.strip():
+        set_pending_meta_cover(profile, meta_cover)
+    # ADR-0006 S3 Empty: letters present but prep/mine emptied accents → omit accents
+    # and continue on CV/Have (not whole-call refuse). Distinct from ADR-0007 Empty
+    # (no non-empty letters before prep: had_letters_before_prep False).
+    soft_note = ""
     if had_letters_before_prep and not accents:
-        raise SelfIntroductionPrepareError(
-            _self_introduction_hard_fail_message(
-                mode,
-                "letter-accent prep left nothing usable after translate, merge, and scrub",
-            )
+        soft_note = (
+            "Letter accents were skipped after prep; continuing on CV and Have."
         )
-    if accents:
-        set_pending_meta_cover(profile, accents[0])
     cv_text = _cv_text(profile)
     have = _skills_have(profile)
     preserve = mode == "update"
     set_progress_phase("portrait", PHASE_FITTING_CONTEXT)
-    accents, soft_note = fit_self_introduction_accents(
+    accents, fit_note = fit_self_introduction_accents(
         accents=accents,
         prior=prior,
         cv_text=cv_text,
@@ -719,6 +866,8 @@ def _prepare_self_introduction(
         build_prompt=_build_self_introduction_prompt,
         prepare_error=SelfIntroductionPrepareError,
     )
+    if fit_note:
+        soft_note = _join_soft_notes(soft_note, fit_note)
     prompt = _build_self_introduction_prompt(
         prior=prior,
         cv_text=cv_text,
@@ -745,11 +894,7 @@ def _prepare_self_introduction(
                 drop_note = (
                     "Accents were dropped for context fit; continuing on CV and Have"
                 )
-                soft_note = (
-                    f"{soft_note.rstrip('.')} {drop_note}."
-                    if soft_note
-                    else f"{drop_note}."
-                )
+                soft_note = _join_soft_notes(soft_note, drop_note)
                 prompt = leftover_prompt
                 try:
                     set_progress_phase("portrait", PHASE_CALLING_MODEL)

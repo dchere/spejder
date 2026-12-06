@@ -325,10 +325,18 @@ UNIQUE_B = "I uniquely mentored twelve engineers UNIQUE_B_MARKER"
 DA_UNIQUE_RAW = "Jeg leder Kubernetes-migrationer UNIQUE_DA_MARKER"
 DA_UNIQUE_EN = "I lead Kubernetes migrations UNIQUE_EN_FROM_DA"
 OPENING_LINE = "I open every letter the same way OPENING_LINE_MARKER."
-# Role token that naive mid-word scrub would punch out of "leadership".
+LETTER_THANKS = "Thank you for your consideration THANKS_MARKER."
+LETTER_REGARDS = "Best regards, REGARDS_MARKER"
+LETTER_PLACEHOLDER = "[Your Name] PLACEHOLDER_MARKER"
+# Role token that naive mid-word / role-fragment scrub would punch out of "leadership".
 PREP_ROLE = "Lead"
 PREP_CONTACT = "prep-contact@example-prep.test"
 PREP_EMPLOYER = "PrepEmployerCo"
+# Short function words an aggressive short-token scrub would wipe.
+SHORT_FUNCTION_SPAN = "I am to of a the with my"
+KNOWN_FILLER_ACCENT_SLICE = (
+    "I work broadly across roles and collaborate with teams."
+)
 
 # S3 Conflict (keep-original): distinct letters kept into merge as English path.
 KEEP_EN_MARKER = "KEEP_ORIGINAL_EN_MARKER"
@@ -464,8 +472,8 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
             self.assertNotIn(bad, copy_text)
         self.assertNotIn(ROLE_STRING_R, copy_text)
 
-    def test_adr0006_s3_success_translate_merge_scrub_meta_cover_feed(self):
-        """ADR-0006 S3 Success: whole-letter translate → merge meta-cover → scrub; EN free prose."""
+    def test_adr0006_s3_success_soft_scrub_always_quality_mine_person_claims(self):
+        """ADR-0006 S3 Success: soft scrub + always quality-mine → person-claims feed; SI not letter."""
         profile = self._profile("da")
         bp = _bootstrap()
         when = datetime(2026, 5, 10, 12, 0, tzinfo=timezone.utc)
@@ -481,14 +489,17 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
         en_b = _insert_applied(
             self.db_path, "https://example.com/s3-prep-en-b", company="PrepEnBCo"
         )
+        # Mixed languages; shared stock; unique constructions; contacts/employer;
+        # short function words; letter intro/ending/placeholder; applied-for role;
+        # "leadership" must survive soft scrub (no role-fragment mid-word holes).
         da_letter = (
             f"{OPENING_LINE}\n{STOCK_PHRASE}\n{DA_UNIQUE_RAW}\n"
             f"Dear Hiring Manager at {PREP_EMPLOYER},\n"
             f"Email {PREP_CONTACT}.\n"
-            f"I am applying for {PREP_ROLE}. My leadership is strong."
+            f"{SHORT_FUNCTION_SPAN} experience shipping platforms.\n"
+            f"I am applying for {PREP_ROLE}. My leadership is strong.\n"
+            f"{LETTER_THANKS}\n{LETTER_REGARDS}\n{LETTER_PLACEHOLDER}"
         )
-        # Mixed languages; shared stock phrase; unique constructions; role/contact/employer;
-        # "leadership" must survive scrub of role token "Lead" without mid-word holes.
         _force_cover_letter(self.db_path, da_job, da_letter, when)
         _force_cover_letter(
             self.db_path,
@@ -497,7 +508,9 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
                 f"{OPENING_LINE}\n{STOCK_PHRASE}\n{UNIQUE_A}\n"
                 f"Dear Hiring Manager at {PREP_EMPLOYER},\n"
                 f"Email {PREP_CONTACT}.\n"
-                f"I am applying for {PREP_ROLE}. My leadership is strong."
+                f"{SHORT_FUNCTION_SPAN} mentoring across squads.\n"
+                f"I am applying for {PREP_ROLE}. My leadership is strong.\n"
+                f"{LETTER_THANKS}\n{LETTER_REGARDS}\n{LETTER_PLACEHOLDER}"
             ),
             when,
         )
@@ -508,7 +521,9 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
                 f"{OPENING_LINE}\n{STOCK_PHRASE}\n{UNIQUE_B}\n"
                 f"Dear Hiring Manager at {PREP_EMPLOYER},\n"
                 f"Email {PREP_CONTACT}.\n"
-                f"I am applying for {PREP_ROLE}. My leadership is strong."
+                f"{SHORT_FUNCTION_SPAN} characteristics of calm delivery.\n"
+                f"I am applying for {PREP_ROLE}. My leadership is strong.\n"
+                f"{LETTER_THANKS}\n{LETTER_REGARDS}\n{LETTER_PLACEHOLDER}"
             ),
             when,
         )
@@ -530,15 +545,19 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
 
         def _generate(prompt, max_tokens=0, **_kwargs):
             del max_tokens, _kwargs
-            # Unconstrained model may dump delimiter-joined repeats; product must not
-            # accept that shape as the Self-introduction draft.
+            # Unconstrained model may dump letter chrome / delimiter repeats;
+            # product must not accept letter-to-employer shape as SI.
             if "PROCESSED LETTER ACCENTS:" in prompt:
                 accent = prompt.split("PROCESSED LETTER ACCENTS:\n", 1)[1]
                 return (
                     f"{OPENING_LINE}\n{OPENING_LINE}\n{OPENING_LINE}\n"
-                    f"{accent}"
+                    f"{accent}\n"
+                    f"{LETTER_THANKS}\n{LETTER_REGARDS}\n{LETTER_PLACEHOLDER}"
                 )
-            return "I collaborate widely across teams."
+            return (
+                "I collaborate widely across teams.\n"
+                f"{LETTER_THANKS}\n{LETTER_REGARDS}\n{LETTER_PLACEHOLDER}"
+            )
 
         llm = MagicMock()
         llm.generate.side_effect = _generate
@@ -597,7 +616,49 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
             msg="ADR-0006 S3 Success: raw non-English letter body must not remain after translate",
         )
 
-        # Merge one-by-one into a meta-cover: dedupe stock; keep unique constructions.
+        # Soft scrub (hygiene only): contacts/employer gone; short function words survive;
+        # no mid-word holes; soft scrub is not role-fragment primary processing.
+        self.assertNotIn(PREP_CONTACT, accent_feed)
+        self.assertNotIn(PREP_EMPLOYER, accent_feed)
+        for token in ("I", "am", "to", "of", "a", "the", "with", "my"):
+            self.assertRegex(
+                accent_feed,
+                rf"(?i)\b{re.escape(token)}\b",
+                msg=(
+                    "ADR-0006 S3 Success: soft scrub must not wipe short function "
+                    f"words ({token})"
+                ),
+            )
+        self.assertIn(
+            "leadership",
+            accent_feed,
+            msg=(
+                "ADR-0006 S3 Success: soft scrub must not punch mid-word holes in "
+                "unrelated words (leadership)"
+            ),
+        )
+        self.assertNotIn(
+            " ership",
+            accent_feed.lower(),
+            msg="ADR-0006 S3 Success: soft scrub must not leave mid-word hole ' ership'",
+        )
+        without_leadership = re.sub(
+            r"leadership", "", accent_feed, flags=re.IGNORECASE
+        ).lower()
+        self.assertNotIn(
+            "ership",
+            without_leadership,
+            msg="ADR-0006 S3 Success: soft scrub must not leave orphan 'ership' from leadership",
+        )
+        # Soft scrub does not strip role strings as its job — meta-cover (post soft scrub)
+        # may still name the applied-for role; quality mine owns omitting it from the feed.
+        load_meta = getattr(bp, "load_meta_cover", None)
+        meta_cover = ""
+        if callable(load_meta):
+            # Accept stages pending meta-cover; peek after accept below as well.
+            meta_cover = str(load_meta(profile) or "")
+        # Merge one-by-one into a meta-cover: dedupe stock; keep unique constructions
+        # visible via quality-mined person-claims accent feed.
         self.assertLessEqual(
             accent_feed.count(STOCK_PHRASE),
             1,
@@ -610,59 +671,76 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
         self.assertIn(UNIQUE_B, accent_feed)
         self.assertIn("UNIQUE_EN_FROM_DA", accent_feed)
 
-        # Not a delimiter dump of near-identical fragments.
-        self.assertNotRegex(
+        # Always quality-mine → accent feed of person claims; omit intros / roles /
+        # standard endings / contacts (not a scrubbed letter dump).
+        self.assertNotIn(
+            OPENING_LINE,
             accent_feed,
-            r"(?s)\S.+\n\n---\n\n\S",
             msg=(
-                "ADR-0006 S3 Success: accent feed must be one merged meta-cover, "
-                "not a delimiter-joined stack of letter fragments"
+                "ADR-0006 S3 Success: always quality-mine must omit letter intros "
+                "from the accent feed"
             ),
         )
-        self.assertLessEqual(
-            accent_feed.count(OPENING_LINE),
-            1,
-            msg="ADR-0006 S3 Success: merge must not keep repeated identical opening lines",
-        )
-
-        # Scrub contacts/employer/role without mid-word holes in unrelated words.
-        self.assertNotIn(PREP_CONTACT, accent_feed)
-        self.assertNotIn(PREP_EMPLOYER, accent_feed)
         self.assertNotIn(
             PREP_ROLE,
             accent_feed,
             msg=(
-                "ADR-0006 S3 Success: scrub must remove role token from "
-                "meta-cover accent feed"
+                "ADR-0006 S3 Success: always quality-mine must omit applied-for roles "
+                "from the accent feed"
             ),
         )
-        self.assertIn(
-            "leadership",
+        self.assertNotIn(
+            "THANKS_MARKER",
             accent_feed,
             msg=(
-                "ADR-0006 S3 Success: scrub of role token must not punch mid-word "
-                "holes in unrelated words (leadership)"
+                "ADR-0006 S3 Success: always quality-mine must omit standard letter "
+                "endings from the accent feed"
             ),
         )
         self.assertNotIn(
-            " ership",
-            accent_feed.lower(),
-            msg="ADR-0006 S3 Success: scrub must not leave mid-word hole ' ership'",
+            "REGARDS_MARKER",
+            accent_feed,
+            msg=(
+                "ADR-0006 S3 Success: always quality-mine must omit standard letter "
+                "endings from the accent feed"
+            ),
         )
-        without_leadership = re.sub(
-            r"leadership", "", accent_feed, flags=re.IGNORECASE
-        ).lower()
         self.assertNotIn(
-            "ership",
-            without_leadership,
-            msg="ADR-0006 S3 Success: scrub must not leave orphan 'ership' from leadership",
+            "PLACEHOLDER_MARKER",
+            accent_feed,
+            msg=(
+                "ADR-0006 S3 Success: always quality-mine must omit placeholders "
+                "from the accent feed"
+            ),
+        )
+        self.assertNotRegex(
+            accent_feed,
+            r"(?s)\S.+\n\n---\n\n\S",
+            msg=(
+                "ADR-0006 S3 Success: accent feed must not be a delimiter-joined "
+                "stack of near-identical accent fragments"
+            ),
         )
 
         draft = result["draft"]
         bp.accept_block(SI_BLOCK, profile, draft)
         text = bp.load_block_text(SI_BLOCK, profile)
+        if callable(load_meta):
+            meta_cover = str(load_meta(profile) or "")
+        if meta_cover.strip():
+            # Soft scrub keeps applied-for role in meta-cover; quality mine drops it
+            # from the accent feed (above). Soft scrub still strips contacts/employer.
+            self.assertIn(
+                PREP_ROLE,
+                meta_cover,
+                msg=(
+                    "ADR-0006 S3 Success: soft scrub must not strip role strings as "
+                    "its job (quality mine owns omitting applied-for roles)"
+                ),
+            )
+            self.assertNotIn(PREP_CONTACT, meta_cover)
+            self.assertNotIn(PREP_EMPLOYER, meta_cover)
         self.assertRegex(text, r"(?i)\bI\b", msg="ADR-0006 S3 Success: accepted draft first-person")
-        # Stronger than bare [A-Za-z]{3,}: English free-prose shape (first person + structure).
         self.assertRegex(
             text,
             r"(?is)\bI\b.+\b(the|and|to|of|my|with|across|teams?|leadership|platform|engineers?)\b",
@@ -685,6 +763,34 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
             len(re.findall(re.escape(OPENING_LINE), text)),
             1,
             msg="ADR-0006 S3 Success: accepted draft must not endlessly repeat one opening line",
+        )
+        self.assertNotRegex(
+            text,
+            r"(?i)\bthank you for your consideration\b|\bbest regards\b",
+            msg=(
+                "ADR-0006 S3 Success: accepted draft must not be letter-to-employer "
+                "shaped (no thanks/regards chrome)"
+            ),
+        )
+        self.assertNotIn(
+            "THANKS_MARKER",
+            text,
+            msg="ADR-0006 S3 Success: accepted draft has no thanks chrome",
+        )
+        self.assertNotIn(
+            "REGARDS_MARKER",
+            text,
+            msg="ADR-0006 S3 Success: accepted draft has no regards chrome",
+        )
+        self.assertNotIn(
+            "PLACEHOLDER_MARKER",
+            text,
+            msg="ADR-0006 S3 Success: accepted draft has no placeholders",
+        )
+        self.assertNotIn(
+            LETTER_PLACEHOLDER,
+            text,
+            msg="ADR-0006 S3 Success: accepted draft has no placeholders",
         )
 
     def test_adr0006_s3_conflict_keep_original_into_merge(self):
@@ -931,12 +1037,12 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
             ),
         )
 
-    def test_adr0006_s3_failure_prep_empties_usable_letters_hard_refuse(self):
-        """ADR-0006 S3 Failure: non-empty letters prep to nothing → hard refuse; no CV/Have-only draft."""
+    def test_adr0006_s3_empty_letters_present_prep_or_mine_empty_continues_cv_have(self):
+        """ADR-0006 S3 Empty: letters present; prep/mine empty → omit accents; continue CV/Have; may save."""
         profile = self._profile("da")
         bp = _bootstrap()
         when = datetime(2026, 5, 10, 12, 0, tzinfo=timezone.utc)
-        # Non-empty cover-letter text before prep; scrub leaves only contacts/employer/role fluff.
+        # Non-empty cover-letter text before prep; soft scrub / quality mine leave nothing usable.
         job = _insert_applied(
             self.db_path, "https://example.com/s3-prep-empty", company=EMPLOYER_E
         )
@@ -944,6 +1050,8 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
             self.db_path,
             job,
             (
+                # Non-empty before prep; soft scrub / quality mine leave nothing usable
+                # (contacts, employer, applied-for role, letter chrome only).
                 f"Dear Hiring Manager at {EMPLOYER_E},\n"
                 f"Email {CONTACT_C}.\n"
                 f"I am applying for {ROLE_STRING_R}.\n"
@@ -951,49 +1059,192 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
             when,
         )
 
-        llm = _mock_llm("I am a CV/Have-only Self-introduction that must not be accepted.")
+        usable_cv_have_draft = (
+            f"I am {PERSON_TRUTH_P} and collaborate broadly across teams."
+        )
+        llm = _mock_llm(usable_cv_have_draft)
 
-        # Absent committed + absent date
+        # Absent committed + absent date — must continue, not whole-call refuse.
         self.assertEqual(bp.load_block_text(SI_BLOCK, profile), "")
         self.assertIsNone(bp.last_generated_day(SI_BLOCK, profile))
-        with self.assertRaises(Exception) as ctx_absent:
-            bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
+        try:
+            result_absent = bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
+        except Exception as exc:  # noqa: BLE001 — Then forbids refuse solely for empty accents
+            self.fail(
+                "ADR-0006 S3 Empty: Update/Generate must not be refused solely for "
+                f"empty accents after non-empty letters (got {exc!r})"
+            )
+        prompt_absent = self._prompt(llm)
+        self.assertIn("Senior Python engineer", prompt_absent)
+        self.assertIn("python", prompt_absent.lower())
+        self.assertNotIn(
+            "PROCESSED LETTER ACCENTS:",
+            prompt_absent,
+            msg=(
+                "ADR-0006 S3 Empty: accents omitted from Self-introduction write input "
+                "when prep/mine leave nothing usable"
+            ),
+        )
+        self.assertNotIn(KNOWN_FILLER_ACCENT_SLICE, result_absent["draft"])
+        bp.accept_block(SI_BLOCK, profile, result_absent["draft"])
         self.assertEqual(
             bp.load_block_text(SI_BLOCK, profile),
-            "",
-            msg="ADR-0006 S3 Failure: committed Self-introduction stays absent",
+            result_absent["draft"],
+            msg="ADR-0006 S3 Empty: accept-ready CV/Have draft may be saved",
         )
-        self.assertIsNone(
-            bp.last_generated_day(SI_BLOCK, profile),
-            msg="ADR-0006 S3 Failure: last-generated date stays absent",
-        )
-        err_absent = str(ctx_absent.exception)
-        self.assertTrue(
-            err_absent,
-            msg="ADR-0006 S3 Failure: error must be shown on the block",
-        )
-        self.assertNotEqual(
+        self.assertNotIn(
+            KNOWN_FILLER_ACCENT_SLICE,
             bp.load_block_text(SI_BLOCK, profile),
-            "I am a CV/Have-only Self-introduction that must not be accepted.",
+            msg="ADR-0006 S3 Empty: known invented filler for missing accent slice not saved",
         )
+        self.assertIsNotNone(bp.last_generated_day(SI_BLOCK, profile))
 
-        # Present committed + date D — same refuse; no CV/Have-only success draft.
+        # Present committed + date D — same continue on prior+CV/Have.
         d = date(2026, 5, 10)
         _write(self.portrait_path, "Saved self-introduction")
         bp.set_last_generated_day(SI_BLOCK, profile, d)
-        with self.assertRaises(Exception) as ctx_present:
-            bp.prepare_update(SI_BLOCK, self.db_path, profile, llm)
-        self.assertEqual(bp.load_block_text(SI_BLOCK, profile), "Saved self-introduction")
-        self.assertEqual(bp.last_generated_day(SI_BLOCK, profile), d)
-        err_present = str(ctx_present.exception)
-        self.assertTrue(
-            err_present,
-            msg="ADR-0006 S3 Failure: error must be shown on the block when committed exists",
+        llm_update = _mock_llm("Updated from CV and Have without accents.")
+        try:
+            result_present = bp.prepare_update(
+                SI_BLOCK, self.db_path, profile, llm_update
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.fail(
+                "ADR-0006 S3 Empty: Update must not be refused solely for empty "
+                f"accents when committed exists (got {exc!r})"
+            )
+        prompt_present = self._prompt(llm_update)
+        self.assertIn("Saved self-introduction", prompt_present)
+        self.assertIn("Senior Python engineer", prompt_present)
+        self.assertNotIn(
+            "PROCESSED LETTER ACCENTS:",
+            prompt_present,
+            msg="ADR-0006 S3 Empty: accents omitted from Update write input",
         )
-        self.assertNotEqual(
+        self.assertNotIn(KNOWN_FILLER_ACCENT_SLICE, result_present["draft"])
+        bp.accept_block(SI_BLOCK, profile, result_present["draft"])
+        self.assertEqual(
             bp.load_block_text(SI_BLOCK, profile),
-            "I am a CV/Have-only Self-introduction that must not be accepted.",
-            msg="ADR-0006 S3 Failure: no CV/Have-only Self-introduction saved",
+            result_present["draft"],
+            msg="ADR-0006 S3 Empty: accept-ready draft from CV/Have (+ prior) may be saved",
+        )
+        self.assertNotIn(
+            KNOWN_FILLER_ACCENT_SLICE,
+            bp.load_block_text(SI_BLOCK, profile),
+        )
+        # Soft note that accents were skipped is allowed (not required).
+        soft_note = " ".join(
+            str(result_present.get(key) or "")
+            for key in ("soft_note", "note", "status", "fit_note", "message")
+        )
+        del soft_note
+
+    def test_adr0006_s3_failure_soft_scrub_keeps_short_words_copy_no_e_c(self):
+        """ADR-0006 S3 Failure: soft scrub keeps short words / no mid-word holes; Copy no E/C; no filler."""
+        profile = self._profile("da")
+        bp = _bootstrap()
+        when = datetime(2026, 5, 10, 12, 0, tzinfo=timezone.utc)
+        job = _insert_applied(
+            self.db_path, "https://example.com/s3-soft-scrub-fail", company="SoftScrubCo"
+        )
+        # Short function words + role fragment that aggressive scrub would wipe / punch;
+        # employer E and contact C must leave Copy.
+        _force_cover_letter(
+            self.db_path,
+            job,
+            (
+                f"Dear Hiring Manager at {EMPLOYER_E},\n"
+                f"Email {CONTACT_C}.\n"
+                f"{SHORT_FUNCTION_SPAN} calm delivery interests.\n"
+                f"I am applying for {ROLE_STRING_R}. My leadership is strong.\n"
+                f"I uniquely care about reliability FAILURE_PERSON_CLAIM.\n"
+            ),
+            when,
+        )
+
+        def _generate(prompt, max_tokens=0, **_kwargs):
+            del max_tokens, _kwargs
+            # Put E and C on the draft path so Copy would contain them unless soft scrub
+            # strips them (vacuous pass if the mock never emits E/C).
+            parts = [
+                f"I am {PERSON_TRUTH_P} with strong leadership.",
+                f"I collaborated at {EMPLOYER_E}.",
+                f"Reach me at {CONTACT_C}.",
+            ]
+            if "FAILURE_PERSON_CLAIM" in prompt or "leadership" in prompt.lower():
+                parts.append("I uniquely care about reliability.")
+            # If scrub punched holes or wiped short words into the write input,
+            # surface a hole so the Then can fail.
+            if " ership" in prompt.lower() or "ership" in re.sub(
+                r"leadership", "", prompt, flags=re.IGNORECASE
+            ).lower():
+                parts.append("ership")
+            return " ".join(parts)
+
+        llm = MagicMock()
+        llm.generate.side_effect = _generate
+        result = bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
+        prompt = self._prompt(llm)
+        # Soft scrub hygiene on the path that reaches write / meta-cover.
+        inspect_text = prompt
+        if "PROCESSED LETTER ACCENTS:" in prompt:
+            inspect_text = prompt.split("PROCESSED LETTER ACCENTS:\n", 1)[1]
+        for token in ("I", "am", "to", "of", "a", "the", "with", "my"):
+            self.assertRegex(
+                inspect_text if "PROCESSED LETTER ACCENTS:" in prompt else prompt,
+                rf"(?i)\b{re.escape(token)}\b",
+                msg=(
+                    "ADR-0006 S3 Failure: soft scrub must not wipe short function "
+                    f"words ({token})"
+                ),
+            )
+        # Prefer accent/meta path when present; otherwise CV/Have still carry short words —
+        # assert leadership survived any role-fragment scrub without mid-word holes.
+        haystack = prompt
+        self.assertIn(
+            "leadership",
+            haystack,
+            msg=(
+                "ADR-0006 S3 Failure: soft scrub must not punch mid-word holes in "
+                "unrelated words (leadership)"
+            ),
+        )
+        self.assertNotIn(" ership", haystack.lower())
+        without_leadership = re.sub(
+            r"leadership", "", haystack, flags=re.IGNORECASE
+        ).lower()
+        self.assertNotIn(
+            "ership",
+            without_leadership,
+            msg="ADR-0006 S3 Failure: soft scrub must not leave orphan 'ership'",
+        )
+
+        draft = result["draft"]
+        self.assertNotIn(KNOWN_FILLER_ACCENT_SLICE, draft)
+        # Mock put E/C on the draft/feed path; soft scrub must strip them or Copy fails.
+        bp.accept_block(SI_BLOCK, profile, draft)
+        chrome = bp.chrome_state(SI_BLOCK, profile, textarea=draft)
+        copy_text = chrome["copy_text"]
+        self.assertNotIn(
+            EMPLOYER_E,
+            copy_text,
+            msg=(
+                "ADR-0006 S3 Failure: Copy must not contain employer E "
+                "(soft scrub must strip E from the draft/Copy path)"
+            ),
+        )
+        self.assertNotIn(
+            CONTACT_C,
+            copy_text,
+            msg=(
+                "ADR-0006 S3 Failure: Copy must not contain contact C "
+                "(soft scrub must strip C from the draft/Copy path)"
+            ),
+        )
+        self.assertNotIn(
+            KNOWN_FILLER_ACCENT_SLICE,
+            bp.load_block_text(SI_BLOCK, profile),
+            msg="ADR-0006 S3 Failure: known invented filler must not be shown or saved",
         )
 
 
@@ -1004,7 +1255,7 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
 
 class Adr0006S4ResultContractTest(_Adr0006Case):
     def test_adr0006_s4_success_prompt_contract_and_accepted_shape(self):
-        """ADR-0006 S4 Success: prompt carries contract cues; accepted EN first-person; no role heading."""
+        """ADR-0006 S4 Success: prompt forbids letter chrome/placeholders; accepted SI shape."""
         profile = self._profile("da")
         bp = _bootstrap()
         _write(self.portrait_path, "Prior SI")
@@ -1013,15 +1264,20 @@ class Adr0006S4ResultContractTest(_Adr0006Case):
         _force_cover_letter(
             self.db_path,
             job,
-            f"Applying for {TARGET_ROLE} at TargetCo. Collaborative APIs.",
+            (
+                f"Applying for {TARGET_ROLE} at TargetCo. Collaborative APIs.\n"
+                f"{LETTER_THANKS}\n{LETTER_REGARDS}\n{LETTER_PLACEHOLDER}"
+            ),
         )
 
         def _generate(prompt, max_tokens=0, **_kwargs):
-            # Unconstrained model may emit fixture role/employer as a heading and
-            # third-person prose — product must enforce accepted shape.
+            # Unconstrained model may emit fixture role/employer as a heading,
+            # letter chrome, placeholders, and third-person prose — product must
+            # enforce accepted Self-introduction shape (not a cover letter).
             return (
                 f"## {TARGET_ROLE} at TargetCo\n"
-                "The applicant builds APIs and collaborates across teams."
+                "The applicant builds APIs and collaborates across teams.\n"
+                f"{LETTER_THANKS}\n{LETTER_REGARDS}\n{LETTER_PLACEHOLDER}"
             )
 
         llm = MagicMock()
@@ -1048,6 +1304,48 @@ class Adr0006S4ResultContractTest(_Adr0006Case):
         )
         for pattern in cues:
             self.assertRegex(prompt, pattern, msg=f"ADR-0006 S4: missing contract cue {pattern}")
+        # Instruction block only — letter corpus may contain thanks/regards/placeholders
+        # as source text; forbid cues must be model instructions, not corpus matches.
+        instruction = prompt
+        for marker in (
+            "CV TEXT:",
+            "SKILLS I HAVE",
+            "PROCESSED LETTER ACCENTS:",
+            "PRIOR COMMITTED SELF-INTRODUCTION:",
+        ):
+            if marker in instruction:
+                instruction = instruction.split(marker, 1)[0]
+        self.assertRegex(
+            instruction,
+            r"(?i)(?:\bdo not\b|\bdon't\b|\bmust not\b|\bnever\b|\bforbid|\bavoid\b|"
+            r"\bnot a\b).{0,100}"
+            r"(?:letter[- ]to[- ]employer|cover letter to(?: an)? employer|"
+            r"letter to an employer|employer letter|letter form)",
+            msg=(
+                "ADR-0006 S4 Success: prompt instructions must forbid "
+                "letter-to-employer form (corpus letter text alone is not enough)"
+            ),
+        )
+        self.assertRegex(
+            instruction,
+            r"(?i)(?:\bdo not\b|\bdon't\b|\bmust not\b|\bnever\b|\bforbid|\bavoid\b|"
+            r"\bwithout\b|\bno\b).{0,100}"
+            r"(?:thanks|regards|letter ending|letter chrome|sign[- ]?off|"
+            r"standard (?:letter )?ending)",
+            msg=(
+                "ADR-0006 S4 Success: prompt instructions must forbid standard "
+                "letter endings/chrome (corpus thanks/regards alone is not enough)"
+            ),
+        )
+        self.assertRegex(
+            instruction,
+            r"(?i)(?:\bdo not\b|\bdon't\b|\bmust not\b|\bnever\b|\bforbid|\bavoid\b|"
+            r"\bwithout\b|\bno\b).{0,80}placeholders?",
+            msg=(
+                "ADR-0006 S4 Success: prompt instructions must forbid placeholders "
+                "(corpus placeholder text alone is not enough)"
+            ),
+        )
         self.assertNotRegex(prompt, r"(?i)\b\d{2,4}\s*words?\b|\bword count\b|\bmax(?:imum)?\s+\d+\s+words?\b")
         # Accept whatever draft prepare returned; product must enforce shape on accept/persist.
         bp.accept_block(SI_BLOCK, profile, result["draft"])
@@ -1074,6 +1372,34 @@ class Adr0006S4ResultContractTest(_Adr0006Case):
         )
         self.assertNotRegex(text, rf"(?im)^\s*{re.escape(TARGET_ROLE)}\s*$")
         self.assertNotRegex(text, r"(?im)^\s*TargetCo\s*$")
+        self.assertNotRegex(
+            text,
+            r"(?i)\bthank you for your consideration\b|\bbest regards\b",
+            msg=(
+                "ADR-0006 S4 Success: accepted text is Self-introduction shape "
+                "(not a cover letter to an employer; no thanks/regards chrome)"
+            ),
+        )
+        self.assertNotIn(
+            "THANKS_MARKER",
+            text,
+            msg="ADR-0006 S4 Success: accepted text has no thanks chrome",
+        )
+        self.assertNotIn(
+            "REGARDS_MARKER",
+            text,
+            msg="ADR-0006 S4 Success: accepted text has no regards chrome",
+        )
+        self.assertNotIn(
+            "PLACEHOLDER_MARKER",
+            text,
+            msg="ADR-0006 S4 Success: accepted text has no placeholders",
+        )
+        self.assertNotIn(
+            LETTER_PLACEHOLDER,
+            text,
+            msg="ADR-0006 S4 Success: accepted text has no placeholders",
+        )
 
     def test_adr0006_s4_failure_no_separate_job_targeted_letter_artifact(self):
         """ADR-0006 S4 Failure: only SI committed text (+ date) change among letter-like outputs."""
