@@ -1,4 +1,4 @@
-"""ADR-0008 use-case tests: Reflection hard fail vs input-slice skip; no invented bucket.
+"""ADR-0008 use-case tests: Reflection hard fail vs slice skip; notes-as-visible; context fit.
 
 Supersedes ADR-0006 S5 scenario tests (removed from
 `test_adr0006_self_introduction_and_reflection.py`).
@@ -34,6 +34,71 @@ SI_BLOCK = "portrait"
 # Known synthetic interest bucket that must never be shown/saved as Reflection success.
 KNOWN_SYNTHETIC_BUCKET = "general"
 KNOWN_SYNTHETIC_HEADING = "## general"
+
+# Distinctive analysis-notes phrase — absent from the hidden technical report / canned render.
+DISTINCTIVE_NOTES_PHRASE = "ADR8_NOTES_PHRASE_zebra_lattice_91"
+WANT_CTX_MARKER = "want_skill_ctx_fit_marker"
+OVERSIZE_FEEDBACK_BALLOON = "REF_OVERSIZE_FB_BALLOON"
+OVERSIZE_APPLIED_BALLOON = "REF_OVERSIZE_APPLIED_BALLOON"
+
+
+def _approx_prompt_tokens(text: str) -> int:
+    """Whitespace token count — coarse stand-in for context-window fit in tests."""
+    return max(1, len((text or "").split()))
+
+
+def _notes_after_documented_cleanup(notes: str) -> str:
+    """Whitespace / heading normalize — only cleanup ADR-0008 allows before visible draft."""
+    text = (notes or "").replace("\r\n", "\n").strip()
+    if not text:
+        return ""
+    lines: list[str] = []
+    for line in text.splitlines():
+        heading = re.match(r"^(#{1,6})\s+(.*)$", line.strip())
+        if heading:
+            body = heading.group(2).strip()
+            lines.append(f"{heading.group(1)} {body}" if body else heading.group(1))
+        else:
+            lines.append(line.rstrip())
+    cleaned = "\n".join(lines).strip()
+    return cleaned + "\n" if cleaned else ""
+
+
+def _canned_report_substituted_prose(report: str) -> str:
+    """Canned paragraphs built from report counts — must not be the visible draft."""
+    counts: dict[str, int] = {}
+    for match in re.finditer(
+        r"(?i)interest_area\s+(\S+)\s+count\s*=\s*(\d+)",
+        report or "",
+    ):
+        counts[match.group(1).strip().lower()] = int(match.group(2))
+    if not counts:
+        return ""
+    parts: list[str] = []
+    for area, count in counts.items():
+        parts.append(f"## {area}")
+        parts.append(
+            f"Interest in {area} shows up across recent applications and feedback "
+            f"({count} signal{'s' if count != 1 else ''}). "
+            f"I am reflecting on how {area} fits my growth path."
+        )
+    return "\n\n".join(parts) + "\n"
+
+
+def _multi_area_notes() -> str:
+    return (
+        f"## backends\n"
+        f"{DISTINCTIVE_NOTES_PHRASE} — backends remain a core interest.\n\n"
+        f"## platforms\n"
+        f"Platforms growth continues alongside backends.\n"
+    )
+
+
+def _single_area_notes() -> str:
+    return (
+        f"## platforms\n"
+        f"{DISTINCTIVE_NOTES_PHRASE} — platforms path from remaining slices.\n"
+    )
 
 
 def _bootstrap():
@@ -160,12 +225,66 @@ def _assert_no_synthetic_bucket(testcase: unittest.TestCase, *texts: str) -> Non
             blob,
             msg="ADR-0008: known synthetic heading ## general must not appear",
         )
-        # Report-style invent: interest_area general count=…
         testcase.assertNotRegex(
             blob,
             rf"(?i)interest_area\s+{re.escape(KNOWN_SYNTHETIC_BUCKET)}\b",
             msg="ADR-0008: known synthetic interest bucket general must not appear",
         )
+
+
+def _assert_visible_is_notes_not_canned(
+    testcase: unittest.TestCase,
+    *,
+    draft: str,
+    notes: str,
+    report: str,
+    label: str,
+) -> None:
+    """Lock notes-as-visible Then: cleanup(notes), distinctive phrase, ≠ canned, not tally-only."""
+    expected = _notes_after_documented_cleanup(notes)
+    testcase.assertIn(
+        DISTINCTIVE_NOTES_PHRASE,
+        draft,
+        msg=(
+            f"{label}: visible draft must contain distinctive analysis-notes "
+            f"phrase absent from the hidden report (notes-as-visible)"
+        ),
+    )
+    testcase.assertNotIn(
+        DISTINCTIVE_NOTES_PHRASE,
+        report or "",
+        msg=f"{label}: fixture phrase must be absent from the hidden report",
+    )
+    canned = _canned_report_substituted_prose(report)
+    testcase.assertNotIn(
+        DISTINCTIVE_NOTES_PHRASE,
+        canned,
+        msg=f"{label}: canned report render must not include the distinctive notes phrase",
+    )
+    testcase.assertEqual(
+        draft,
+        expected,
+        msg=(
+            f"{label}: visible Reflection must equal analysis notes after only "
+            f"documented cleanup (whitespace / heading normalize)"
+        ),
+    )
+    testcase.assertNotEqual(
+        draft,
+        canned,
+        msg=(
+            f"{label}: draft must not equal canned report-substituted prose"
+        ),
+    )
+    tally_only = re.fullmatch(
+        r"(?:\s*(?:\w+)\s*[:=-]?\s*\d+\s*)+",
+        draft,
+        flags=re.I,
+    )
+    testcase.assertIsNone(
+        tally_only,
+        msg=f"{label}: draft must not be only a line-per-count listing of report tallies",
+    )
 
 
 class _Adr0008Case(unittest.TestCase):
@@ -181,11 +300,21 @@ class _Adr0008Case(unittest.TestCase):
     def tearDown(self):
         self._tmpdir.cleanup()
 
-    def _profile(self, *langs: str, want: list[str] | None = None) -> AppConfig:
+    def _profile(
+        self,
+        *langs: str,
+        want: list[str] | None = None,
+        n_ctx: int | None = None,
+        portrait_max_tokens: int | None = None,
+    ) -> AppConfig:
         profile = _profile_with_langs(
             *langs, portrait_path=self.portrait_path, want=want
         )
         profile.default_cv_path = self.cv_path
+        if n_ctx is not None:
+            profile.n_ctx = int(n_ctx)
+        if portrait_max_tokens is not None:
+            profile.portrait_max_tokens = int(portrait_max_tokens)
         return profile
 
     def _prompt(self, llm: MagicMock) -> str:
@@ -246,6 +375,44 @@ class _Adr0008Case(unittest.TestCase):
             finally:
                 conn.close()
 
+    def _seed_oversize_feedback_and_applied(self, d: date, *, balloon_words: int = 400) -> None:
+        fb_balloon = " ".join(
+            f"{OVERSIZE_FEEDBACK_BALLOON}_{i}" for i in range(balloon_words)
+        )
+        ap_balloon = " ".join(
+            f"{OVERSIZE_APPLIED_BALLOON}_{i}" for i in range(balloon_words)
+        )
+        fb = _insert_applied(self.db_path, "https://example.com/ref-fb-balloon", company="FbBig")
+        set_job_interview_stopped(self.db_path, fb, True)
+        set_job_company_feedback(
+            self.db_path, fb, f"REF_NEW_FB interest: platforms {fb_balloon}"
+        )
+        _set_job_updated_at(
+            self.db_path,
+            fb,
+            datetime(d.year, d.month, d.day, 12, 0, tzinfo=timezone.utc),
+        )
+        ap = _insert_applied(self.db_path, "https://example.com/ref-ap-balloon", company="ApBig")
+        _set_job_updated_at(
+            self.db_path,
+            ap,
+            datetime(d.year, d.month, d.day, 14, 0, tzinfo=timezone.utc),
+        )
+        conn = _connect(self.db_path)
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE jobs SET title=?, description=? WHERE id=?",
+                (
+                    "Platform Engineer",
+                    f"Applied position analysis seed interest: backends {ap_balloon}",
+                    int(ap),
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
 
 # ---------------------------------------------------------------------------
 # S1 — Reflection Update vs Generate: hard fail vs slice skip; no invented bucket
@@ -253,8 +420,8 @@ class _Adr0008Case(unittest.TestCase):
 
 
 class Adr0008S1ReflectionHardFailVsSliceSkipTest(_Adr0008Case):
-    def test_adr0008_s1_success_update_prior_report_delta_no_general(self):
-        """ADR-0008 S1 Success: Reflection Update prior+delta; multi-area visible; no general."""
+    def test_adr0008_s1_success_update_prior_report_delta_notes_as_visible(self):
+        """ADR-0008 S1 Success: Update prior+delta; visible draft = notes; no general."""
         profile = self._profile("da")
         bp = _bootstrap()
         d = date(2026, 6, 1)
@@ -270,29 +437,11 @@ class Adr0008S1ReflectionHardFailVsSliceSkipTest(_Adr0008Case):
         bp.save_block_text("voice:da", profile, "Voice stays")
         self._seed_reflection_corpus(d)
 
-        llm = _mock_llm("backends: 2\nplatforms: 1\n")
+        notes = _multi_area_notes()
+        llm = _mock_llm(notes)
         result = bp.prepare_update("reflection", self.db_path, profile, llm)
         draft = result["draft"]
-        self.assertRegex(
-            draft,
-            r"(?im)^\s{0,3}#{1,6}\s*backends\b",
-            msg="ADR-0008 S1 Success: backends section heading matching report",
-        )
-        self.assertRegex(
-            draft,
-            r"(?im)^\s{0,3}#{1,6}\s*platforms\b",
-            msg="ADR-0008 S1 Success: platforms section heading matching report",
-        )
-        tally_only = re.fullmatch(
-            r"(?:\s*(?:backends|platforms)\s*[:=-]?\s*\d+\s*)+",
-            draft,
-            flags=re.I,
-        )
-        self.assertIsNone(
-            tally_only,
-            msg="ADR-0008 S1 Success: visible text must not be only a line-per-count tally dump",
-        )
-        _assert_no_synthetic_bucket(self, draft)
+        self.assertIn("diff-line", result["diff_html"])
         prompt = self._prompt(llm)
         self.assertIn("interest_area", prompt.lower())
         self.assertRegex(prompt, r"(?i)backends|platforms")
@@ -304,7 +453,6 @@ class Adr0008S1ReflectionHardFailVsSliceSkipTest(_Adr0008Case):
         )
         self.assertNotIn("Senior Python engineer", prompt)
         self.assertNotIn("python\n", prompt.lower())
-        self.assertIn("diff-line", result["diff_html"])
         bp.accept_block("reflection", profile, draft)
         self.assertEqual(bp.load_block_text("reflection", profile), draft)
         self.assertGreater(bp.last_generated_day("reflection", profile), d)
@@ -312,12 +460,25 @@ class Adr0008S1ReflectionHardFailVsSliceSkipTest(_Adr0008Case):
         self.assertRegex(report, r"(?i)backends")
         self.assertRegex(report, r"(?i)platforms")
         self.assertRegex(report, r"(?i)count|\d+")
+        self.assertRegex(
+            draft,
+            r"(?im)^\s{0,3}#{1,6}\s*backends\b",
+            msg="ADR-0008 S1 Success: more than one interest-area section (backends)",
+        )
+        self.assertRegex(
+            draft,
+            r"(?im)^\s{0,3}#{1,6}\s*platforms\b",
+            msg="ADR-0008 S1 Success: more than one interest-area section (platforms)",
+        )
+        _assert_visible_is_notes_not_canned(
+            self, draft=draft, notes=notes, report=report, label="ADR-0008 S1 Success"
+        )
         _assert_no_synthetic_bucket(self, draft, report, bp.load_block_text("reflection", profile))
         self.assertEqual(bp.load_block_text(SI_BLOCK, profile), "SI stays")
         self.assertEqual(bp.load_block_text("voice:da", profile), "Voice stays")
 
-    def test_adr0008_s1_conflict_generate_full_recount_no_general(self):
-        """ADR-0008 S1 Conflict: Reflection Generate full recount; multi-area visible; no general."""
+    def test_adr0008_s1_conflict_generate_full_recount_notes_as_visible(self):
+        """ADR-0008 S1 Conflict: Generate full recount; visible draft = notes; no general."""
         profile = self._profile("da")
         bp = _bootstrap()
         d = date(2026, 6, 1)
@@ -326,29 +487,10 @@ class Adr0008S1ReflectionHardFailVsSliceSkipTest(_Adr0008Case):
         _write(self.portrait_path, "SI stays")
         bp.save_block_text("voice:da", profile, "Voice stays")
         self._seed_reflection_corpus(d)
-        llm = _mock_llm("backends: 2\nplatforms: 1\n")
+        notes = _multi_area_notes()
+        llm = _mock_llm(notes)
         result = bp.prepare_generate("reflection", self.db_path, profile, llm)
         draft = result["draft"]
-        self.assertRegex(
-            draft,
-            r"(?im)^\s{0,3}#{1,6}\s*backends\b",
-            msg="ADR-0008 S1 Conflict: backends section heading matching report",
-        )
-        self.assertRegex(
-            draft,
-            r"(?im)^\s{0,3}#{1,6}\s*platforms\b",
-            msg="ADR-0008 S1 Conflict: platforms section heading matching report",
-        )
-        tally_only = re.fullmatch(
-            r"(?:\s*(?:backends|platforms)\s*[:=-]?\s*\d+\s*)+",
-            draft,
-            flags=re.I,
-        )
-        self.assertIsNone(
-            tally_only,
-            msg="ADR-0008 S1 Conflict: visible text must not be only a line-per-count tally dump",
-        )
-        _assert_no_synthetic_bucket(self, draft)
         prompt = self._prompt(llm)
         self.assertIn("docker", prompt.lower())
         self.assertIn("REF_OLD_FB", prompt)
@@ -363,12 +505,25 @@ class Adr0008S1ReflectionHardFailVsSliceSkipTest(_Adr0008Case):
         report = _load_reflection_report(bp, profile)
         self.assertRegex(report, r"(?i)backends")
         self.assertRegex(report, r"(?i)platforms")
+        self.assertRegex(
+            draft,
+            r"(?im)^\s{0,3}#{1,6}\s*backends\b",
+            msg="ADR-0008 S1 Conflict: more than one interest-area section (backends)",
+        )
+        self.assertRegex(
+            draft,
+            r"(?im)^\s{0,3}#{1,6}\s*platforms\b",
+            msg="ADR-0008 S1 Conflict: more than one interest-area section (platforms)",
+        )
+        _assert_visible_is_notes_not_canned(
+            self, draft=draft, notes=notes, report=report, label="ADR-0008 S1 Conflict"
+        )
         _assert_no_synthetic_bucket(self, draft, report, bp.load_block_text("reflection", profile))
         self.assertEqual(bp.load_block_text(SI_BLOCK, profile), "SI stays")
         self.assertEqual(bp.load_block_text("voice:da", profile), "Voice stays")
 
-    def test_adr0008_s1_empty_update_skips_invalid_want_slice(self):
-        """ADR-0008 S1 Empty: Update omits empty Want; remaining slices; no general; bump date."""
+    def test_adr0008_s1_empty_update_skips_invalid_want_slice_notes_as_visible(self):
+        """ADR-0008 S1 Empty: Update omits empty Want; notes draft; no general; bump date."""
         profile = self._profile("da", want=[])
         bp = _bootstrap()
         d = date(2026, 6, 1)
@@ -384,7 +539,8 @@ class Adr0008S1ReflectionHardFailVsSliceSkipTest(_Adr0008Case):
         bp.save_block_text("voice:da", profile, "Voice stays")
         self._seed_reflection_corpus(d)
 
-        llm = _mock_llm("backends: 2\nplatforms: 1\n")
+        notes = _single_area_notes()
+        llm = _mock_llm(notes)
         result = bp.prepare_update("reflection", self.db_path, profile, llm)
         draft = result["draft"]
         prompt = self._prompt(llm)
@@ -397,23 +553,24 @@ class Adr0008S1ReflectionHardFailVsSliceSkipTest(_Adr0008Case):
         self.assertIn("REF_NEW_FB", prompt)
         self.assertNotIn("REF_OLD_FB", prompt)
         self.assertRegex(prompt, r"(?i)backends|platforms")
-        self.assertRegex(
-            draft,
-            r"(?im)^\s{0,3}#{1,6}\s*(backends|platforms)\b",
-            msg="ADR-0008 S1 Empty: visible headings match remaining-slice report areas",
-        )
-        _assert_no_synthetic_bucket(self, draft, prompt)
         self.assertIn("diff-line", result["diff_html"])
         bp.accept_block("reflection", profile, draft)
         self.assertEqual(bp.load_block_text("reflection", profile), draft)
         self.assertGreater(bp.last_generated_day("reflection", profile), d)
         report = _load_reflection_report(bp, profile)
-        _assert_no_synthetic_bucket(self, draft, report)
+        _assert_visible_is_notes_not_canned(
+            self,
+            draft=draft,
+            notes=notes,
+            report=report,
+            label="ADR-0008 S1 Empty (Update skip Want)",
+        )
+        _assert_no_synthetic_bucket(self, draft, report, prompt)
         self.assertEqual(bp.load_block_text(SI_BLOCK, profile), "SI stays")
         self.assertEqual(bp.load_block_text("voice:da", profile), "Voice stays")
 
-    def test_adr0008_s1_empty_generate_skips_invalid_want_slice(self):
-        """ADR-0008 S1 Empty: Generate omits empty Want; remaining slices; no general; set date."""
+    def test_adr0008_s1_empty_generate_skips_invalid_want_slice_notes_as_visible(self):
+        """ADR-0008 S1 Empty: Generate omits empty Want; notes draft; no general; set date."""
         profile = self._profile("da", want=[])
         bp = _bootstrap()
         d = date(2026, 6, 1)
@@ -422,7 +579,8 @@ class Adr0008S1ReflectionHardFailVsSliceSkipTest(_Adr0008Case):
         bp.save_block_text("voice:da", profile, "Voice stays")
         self._seed_reflection_corpus(d)
 
-        llm = _mock_llm("backends: 2\nplatforms: 1\n")
+        notes = _single_area_notes()
+        llm = _mock_llm(notes)
         result = bp.prepare_generate("reflection", self.db_path, profile, llm)
         draft = result["draft"]
         prompt = self._prompt(llm)
@@ -436,19 +594,20 @@ class Adr0008S1ReflectionHardFailVsSliceSkipTest(_Adr0008Case):
         self.assertIn("REF_NEW_FB", prompt)
         self.assertRegex(prompt, r"(?i)platform|backend|applied")
         self.assertNotRegex(prompt, r"(?i)preserve|minimal.?edit")
-        self.assertRegex(
-            draft,
-            r"(?im)^\s{0,3}#{1,6}\s*(backends|platforms)\b",
-            msg="ADR-0008 S1 Empty: visible headings match remaining-slice report areas",
-        )
-        _assert_no_synthetic_bucket(self, draft, prompt)
         self.assertIn("diff-line", result["diff_html"])
         bp.accept_block("reflection", profile, draft)
         self.assertEqual(bp.load_block_text("reflection", profile), draft)
         self.assertIsNotNone(bp.last_generated_day("reflection", profile))
         self.assertGreater(bp.last_generated_day("reflection", profile), d)
         report = _load_reflection_report(bp, profile)
-        _assert_no_synthetic_bucket(self, draft, report)
+        _assert_visible_is_notes_not_canned(
+            self,
+            draft=draft,
+            notes=notes,
+            report=report,
+            label="ADR-0008 S1 Empty (Generate skip Want)",
+        )
+        _assert_no_synthetic_bucket(self, draft, report, prompt)
         self.assertEqual(bp.load_block_text(SI_BLOCK, profile), "SI stays")
         self.assertEqual(bp.load_block_text("voice:da", profile), "Voice stays")
 
@@ -464,7 +623,6 @@ class Adr0008S1ReflectionHardFailVsSliceSkipTest(_Adr0008Case):
             day: date | None,
         ) -> None:
             profile = self._profile("da", want=[])
-            # Empty DB → no feedback, no applied-position analysis.
             if prior_report:
                 self._write_prior_report(bp, profile, prior_report)
             if committed:
@@ -492,8 +650,6 @@ class Adr0008S1ReflectionHardFailVsSliceSkipTest(_Adr0008Case):
             except Exception as exc:  # noqa: BLE001 — either path may surface the outcome
                 outcome_bits.append(str(exc))
             joined = "\n".join(outcome_bits)
-            # Reported symptom first: empty corpus must not invent counts={"general":1}
-            # → visible ## general success prose.
             if re.search(r"(?im)^\s{0,3}#{1,6}\s*general\b", draft):
                 self.fail(
                     "ADR-0008 S1 Empty: invented ## general success draft "
@@ -508,8 +664,6 @@ class Adr0008S1ReflectionHardFailVsSliceSkipTest(_Adr0008Case):
                 ),
             )
             _assert_no_synthetic_bucket(self, draft, joined)
-            # No invented success draft presented for accept — clear
-            # insufficient/skip instead (not only a narrow ## general shape).
             self.assertFalse(
                 bool((draft or "").strip()),
                 msg=(
@@ -550,14 +704,12 @@ class Adr0008S1ReflectionHardFailVsSliceSkipTest(_Adr0008Case):
                     ),
                 )
 
-        # Absent committed / report / date — Generate (hits counts={"general": 1} invent)
         _run_and_assert_insufficient(
             mode="generate",
             committed="",
             prior_report="",
             day=None,
         )
-        # Present committed / prior report / date — Update
         _run_and_assert_insufficient(
             mode="update",
             committed="Committed reflection",
@@ -593,7 +745,7 @@ class Adr0008S1ReflectionHardFailVsSliceSkipTest(_Adr0008Case):
         self.assertEqual(_load_reflection_report(bp, profile), prior_report)
 
     def test_adr0008_s1_failure_unusable_result_hard_fail_no_general(self):
-        """ADR-0008 S1 Failure: unusable Reflection with usable corpus → hard fail; no general."""
+        """ADR-0008 S1 Failure: unusable Reflection (not empty-notes / not leftover-fit) → hard fail."""
         bp = _bootstrap()
         d = date(2026, 6, 1)
 
@@ -635,6 +787,7 @@ class Adr0008S1ReflectionHardFailVsSliceSkipTest(_Adr0008Case):
             )
 
         # Absent committed / report / date — Generate + model failure
+        # (empty notes after cleanup → S2 Failure; leftover-won't-fit → S3 Failure)
         profile_absent = self._profile("da")
         self._seed_reflection_corpus(d)
         self.assertEqual(bp.load_block_text("reflection", profile_absent), "")
@@ -643,15 +796,15 @@ class Adr0008S1ReflectionHardFailVsSliceSkipTest(_Adr0008Case):
         llm_boom.generate.side_effect = RuntimeError("model exploded")
         _assert_hard_fail(profile_absent, "generate", llm_boom)
 
-        # Present committed / report / date — Update + empty-after-cleanup style unusable
+        # Present committed / report / date — Update + model failure
         profile_present = self._profile("da")
         prior_report = "TECHNICAL ANALYSIS REPORT\ninterest_area backends count=2\n"
         self._write_prior_report(bp, profile_present, prior_report)
         bp.save_block_text("reflection", profile_present, "Saved reflection")
         bp.set_last_generated_day("reflection", profile_present, d)
-        # Re-seed corpus for this profile's DB (same tmpdir db already seeded).
-        llm_empty = _mock_llm("")
-        _assert_hard_fail(profile_present, "update", llm_empty)
+        llm_boom2 = MagicMock()
+        llm_boom2.generate.side_effect = RuntimeError("model exploded")
+        _assert_hard_fail(profile_present, "update", llm_boom2)
 
     def test_adr0008_s1_failure_decline_leaves_visible_date_report(self):
         """ADR-0008 S1 Failure: decline leaves visible Reflection, date, and prior report."""
@@ -663,7 +816,8 @@ class Adr0008S1ReflectionHardFailVsSliceSkipTest(_Adr0008Case):
         bp.save_block_text("reflection", profile, "Committed reflection")
         bp.set_last_generated_day("reflection", profile, d)
         self._seed_reflection_corpus(d)
-        llm = _mock_llm("Would-be reflection")
+        notes = _multi_area_notes()
+        llm = _mock_llm(notes)
         bp.prepare_generate("reflection", self.db_path, profile, llm)
         self.assertEqual(bp.load_block_text("reflection", profile), "Committed reflection")
         self.assertEqual(bp.last_generated_day("reflection", profile), d)
@@ -706,6 +860,263 @@ class Adr0008S1ReflectionHardFailVsSliceSkipTest(_Adr0008Case):
         self.assertRegex(str(ctx.exception).lower(), r"busy|conflict|in progress|locked")
         other = bp.prepare_generate(SI_BLOCK, self.db_path, profile, _mock_llm("SI ok"))
         self.assertIn("draft", other)
+
+
+# ---------------------------------------------------------------------------
+# S2 — Reflection visible draft is model analysis notes
+# ---------------------------------------------------------------------------
+
+
+class Adr0008S2ReflectionNotesAsVisibleTest(_Adr0008Case):
+    def test_adr0008_s2_success_visible_draft_equals_notes_not_canned(self):
+        """ADR-0008 S2 Success: visible draft = notes after cleanup; ≠ canned; not tally-only."""
+        profile = self._profile("da")
+        bp = _bootstrap()
+        d = date(2026, 6, 1)
+        self._seed_reflection_corpus(d)
+        notes = (
+            f"  ##   backends  \n"
+            f"{DISTINCTIVE_NOTES_PHRASE} — backends remain a core interest.\n\n"
+            f"## platforms\n"
+            f"Platforms growth continues alongside backends.\n"
+        )
+        llm = _mock_llm(notes)
+        result = bp.prepare_generate("reflection", self.db_path, profile, llm)
+        draft = result["draft"]
+        # Report may be pending until accept — use pending or post-accept.
+        bp.accept_block("reflection", profile, draft)
+        report = _load_reflection_report(bp, profile)
+        self.assertTrue(
+            (report or "").strip(),
+            msg="ADR-0008 S2 Success: hidden technical report with counts must exist",
+        )
+        self.assertNotIn(DISTINCTIVE_NOTES_PHRASE, report)
+        _assert_visible_is_notes_not_canned(
+            self, draft=draft, notes=notes, report=report, label="ADR-0008 S2 Success"
+        )
+
+    def test_adr0008_s2_failure_empty_notes_hard_fail_no_canned(self):
+        """ADR-0008 S2 Failure: empty notes after cleanup → unchanged; error; no canned; no general."""
+        bp = _bootstrap()
+        d = date(2026, 6, 1)
+
+        def _assert_empty_notes_fail(profile: AppConfig, mode: str) -> None:
+            before_text = bp.load_block_text("reflection", profile)
+            before_day = bp.last_generated_day("reflection", profile)
+            before_report = ""
+            try:
+                before_report = _load_reflection_report(bp, profile)
+            except AssertionError:
+                before_report = ""
+            llm = _mock_llm("   \n\t  \n")
+            draft = ""
+            err = ""
+            try:
+                if mode == "update":
+                    result = bp.prepare_update(
+                        "reflection", self.db_path, profile, llm
+                    )
+                else:
+                    result = bp.prepare_generate(
+                        "reflection", self.db_path, profile, llm
+                    )
+                draft = str(result.get("draft") or "")
+            except Exception as exc:  # noqa: BLE001
+                err = str(exc)
+            self.assertTrue(
+                err,
+                msg="ADR-0008 S2 Failure: empty notes must surface an error on the block",
+            )
+            canned = _canned_report_substituted_prose(
+                before_report
+                or "TECHNICAL ANALYSIS REPORT\ninterest_area backends count=2\n"
+            )
+            self.assertFalse(
+                bool((draft or "").strip()),
+                msg=(
+                    "ADR-0008 S2 Failure: no canned report-substituted prose "
+                    "as a successful draft"
+                ),
+            )
+            if draft.strip():
+                self.assertNotEqual(
+                    draft,
+                    canned,
+                    msg="ADR-0008 S2 Failure: must not present canned prose as success draft",
+                )
+            _assert_no_synthetic_bucket(self, draft, err)
+            self.assertEqual(bp.load_block_text("reflection", profile), before_text)
+            self.assertEqual(bp.last_generated_day("reflection", profile), before_day)
+            after_report = ""
+            try:
+                after_report = _load_reflection_report(bp, profile)
+            except AssertionError:
+                after_report = ""
+            self.assertEqual(after_report, before_report)
+            self.assertNotIn(KNOWN_SYNTHETIC_HEADING, draft)
+            self.assertNotIn(KNOWN_SYNTHETIC_HEADING, bp.load_block_text("reflection", profile))
+
+        profile_absent = self._profile("da")
+        self._seed_reflection_corpus(d)
+        self.assertEqual(bp.load_block_text("reflection", profile_absent), "")
+        self.assertIsNone(bp.last_generated_day("reflection", profile_absent))
+        _assert_empty_notes_fail(profile_absent, "generate")
+
+        profile_present = self._profile("da")
+        prior_report = "TECHNICAL ANALYSIS REPORT\ninterest_area backends count=2\n"
+        self._write_prior_report(bp, profile_present, prior_report)
+        bp.save_block_text("reflection", profile_present, "Saved reflection")
+        bp.set_last_generated_day("reflection", profile_present, d)
+        _assert_empty_notes_fail(profile_present, "update")
+
+
+# ---------------------------------------------------------------------------
+# S3 — Reflection Update vs Generate: oversized corpus vs model context
+# ---------------------------------------------------------------------------
+
+
+class Adr0008S3ReflectionContextFitTest(_Adr0008Case):
+    def test_adr0008_s3_success_trim_lower_priority_keep_want_notes_draft(self):
+        """ADR-0008 S3 Success: trim/drop applied+feedback before Want; Want remains; notes draft."""
+        bp = _bootstrap()
+        d = date(2026, 6, 1)
+        profile = self._profile(
+            "da",
+            want=[WANT_CTX_MARKER, "docker"],
+            n_ctx=768,
+            portrait_max_tokens=256,
+        )
+        n_ctx_before = int(profile.n_ctx)
+        bp.save_block_text("reflection", profile, "Prior visible reflection")
+        bp.set_last_generated_day("reflection", profile, d)
+        _write(self.portrait_path, "SI stays")
+        bp.save_block_text("voice:da", profile, "Voice stays")
+        self._seed_oversize_feedback_and_applied(d, balloon_words=400)
+
+        notes = _multi_area_notes()
+        llm = _mock_llm(notes)
+        result = bp.prepare_generate("reflection", self.db_path, profile, llm)
+        draft = result["draft"]
+        prompt = self._prompt(llm)
+        budget = max(256, int(profile.portrait_max_tokens))
+        # Then: applied/feedback hard-bound/trim/drop before Want is reduced.
+        # Fail if those balloons still dominate the write — do not cue on bare
+        # "feedback"/"applied"/"trim" words that an untrimmed corpus already has.
+        seeded_balloon_words = 400
+        untrimmed_approx = (
+            _approx_prompt_tokens(WANT_CTX_MARKER)
+            + _approx_prompt_tokens("docker")
+            + seeded_balloon_words
+            + seeded_balloon_words
+        )
+        self.assertGreater(
+            untrimmed_approx + budget,
+            int(profile.n_ctx),
+            msg=(
+                "ADR-0008 S3 Success: fixture must leave full prepared input "
+                "oversize before trim/drop (Want alone still fits)"
+            ),
+        )
+        self.assertIn(
+            WANT_CTX_MARKER,
+            prompt.lower(),
+            msg=(
+                "ADR-0008 S3 Success: Want remains in the write input when "
+                "Want alone would fit"
+            ),
+        )
+        balloon_fb = prompt.count(OVERSIZE_FEEDBACK_BALLOON)
+        balloon_ap = prompt.count(OVERSIZE_APPLIED_BALLOON)
+        self.assertLessEqual(
+            balloon_fb + balloon_ap,
+            seeded_balloon_words // 5,
+            msg=(
+                "ADR-0008 S3 Success: applied-position analysis and feedback "
+                "must be hard-bounded, trimmed, or dropped before Want is "
+                "reduced or omitted — oversize feedback/applied balloon markers "
+                "must be absent or sharply reduced in the fitted write input "
+                f"(fb={balloon_fb}, applied={balloon_ap}, "
+                f"seeded={seeded_balloon_words} each)"
+            ),
+        )
+        used = _approx_prompt_tokens(prompt) + budget
+        self.assertLessEqual(
+            used,
+            int(profile.n_ctx),
+            msg=(
+                "ADR-0008 S3 Success: write input after trim/drop must fit n_ctx "
+                f"with room for completion (used≈{used}, n_ctx={profile.n_ctx})"
+            ),
+        )
+        self.assertIn("diff-line", result["diff_html"])
+        bp.accept_block("reflection", profile, draft)
+        self.assertEqual(bp.load_block_text("reflection", profile), draft)
+        self.assertGreater(bp.last_generated_day("reflection", profile), d)
+        report = _load_reflection_report(bp, profile)
+        _assert_visible_is_notes_not_canned(
+            self, draft=draft, notes=notes, report=report, label="ADR-0008 S3 Success"
+        )
+        _assert_no_synthetic_bucket(self, draft, report)
+        self.assertEqual(int(profile.n_ctx), n_ctx_before)
+        self.assertEqual(bp.load_block_text(SI_BLOCK, profile), "SI stays")
+        self.assertEqual(bp.load_block_text("voice:da", profile), "Voice stays")
+
+    def test_adr0008_s3_failure_leftover_oversize_raise_n_ctx_no_invent(self):
+        """ADR-0008 S3 Failure: leftover still oversize → unchanged; raise n_ctx; no invent; no auto-write."""
+        bp = _bootstrap()
+        d = date(2026, 6, 1)
+        # Want alone already overflows a tiny context even after lower-priority drop.
+        huge_want = [
+            f"want_bulk_skill_{i}_" + ("x" * 48) for i in range(400)
+        ]
+        profile = self._profile(
+            "da",
+            want=huge_want,
+            n_ctx=512,
+            portrait_max_tokens=256,
+        )
+        n_ctx_before = int(profile.n_ctx)
+        prior_report = "TECHNICAL ANALYSIS REPORT\ninterest_area backends count=2\n"
+        self._write_prior_report(bp, profile, prior_report)
+        bp.save_block_text("reflection", profile, "Saved reflection before refuse")
+        bp.set_last_generated_day("reflection", profile, d)
+        self._seed_oversize_feedback_and_applied(d, balloon_words=200)
+
+        before_text = bp.load_block_text("reflection", profile)
+        before_day = bp.last_generated_day("reflection", profile)
+        before_report = _load_reflection_report(bp, profile)
+        llm = _mock_llm(_multi_area_notes())
+        draft = ""
+        err = ""
+        try:
+            result = bp.prepare_generate("reflection", self.db_path, profile, llm)
+            draft = str(result.get("draft") or "")
+        except Exception as exc:  # noqa: BLE001
+            err = str(exc)
+        # Then: suggestion to raise/increase/enlarge n_ctx (verb near n_ctx).
+        # Must not pass on bare "n_ctx" + "profile settings" without that verb.
+        self.assertRegex(
+            (err or "").lower(),
+            r"(?:raise|increase|enlarge)\s+.{0,48}\bn_ctx\b|"
+            r"\bn_ctx\b.{0,48}(?:raise|increase|enlarge)",
+            msg=(
+                "ADR-0008 S3 Failure: block error must suggest raising/increasing "
+                "n_ctx (raise|increase|enlarge or equivalent near n_ctx; "
+                "n_ctx + profile settings alone is not enough; "
+                "empty/missing refuse error also fails this Then)"
+            ),
+        )
+        self.assertEqual(bp.load_block_text("reflection", profile), before_text)
+        self.assertEqual(bp.last_generated_day("reflection", profile), before_day)
+        self.assertEqual(_load_reflection_report(bp, profile), before_report)
+        self.assertEqual(int(profile.n_ctx), n_ctx_before)
+        self.assertFalse(
+            bool((draft or "").strip()),
+            msg="ADR-0008 S3 Failure: no invented filler Reflection draft for accept",
+        )
+        _assert_no_synthetic_bucket(self, draft, err, before_text)
+        self.assertNotIn(KNOWN_SYNTHETIC_HEADING, draft)
+        self.assertNotIn(KNOWN_SYNTHETIC_HEADING, bp.load_block_text("reflection", profile))
 
 
 if __name__ == "__main__":

@@ -38,6 +38,13 @@ from spejder.workflows.bootstrap_blocks_quality_mine import (
     _strip_letter_chrome_phrases,
     _unit_is_residual_letter_chrome,
 )
+from spejder.workflows.bootstrap_blocks_reflection_context_fit import (
+    fit_reflection_corpus,
+    reflection_context_fit_refuse_message,
+)
+from spejder.workflows.bootstrap_blocks_reflection_context_fit import (
+    looks_like_context_overflow as reflection_looks_like_context_overflow,
+)
 from spejder.workflows.bootstrap_blocks_scrub import (
     _scrub_self_introduction_draft,
 )
@@ -427,24 +434,34 @@ def _format_reflection_report(counts: dict[str, int]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _visible_reflection_from_report(report: str) -> str:
-    """Structured visible Reflection shaped by report counts — not a tally dump.
+def _cleanup_reflection_notes(notes: str) -> str:
+    """Whitespace / heading normalize — only cleanup before visible Reflection draft.
 
-    Empty counts → empty string (caller hard-fails or insufficient/skips; never invent
-    a synthetic ``general`` bucket).
+    ADR-0008 Decision 5 / S2: visible draft equals model analysis notes after this
+    cleanup only (not canned report-substituted prose). Empty → caller hard-fails.
+    Also drops known synthetic ``## general`` (and its section body) so it is not
+    shown — ADR-0008 S1; does not invent a replacement bucket.
     """
-    counts = _parse_report_counts(report)
-    if not counts:
+    text = (notes or "").replace("\r\n", "\n").strip()
+    if not text:
         return ""
-    parts: list[str] = []
-    for area, count in counts.items():
-        parts.append(f"## {area}")
-        parts.append(
-            f"Interest in {area} shows up across recent applications and feedback "
-            f"({count} signal{'s' if count != 1 else ''}). "
-            f"I am reflecting on how {area} fits my growth path."
-        )
-    return "\n\n".join(parts) + "\n"
+    lines: list[str] = []
+    skipping_general = False
+    for line in text.splitlines():
+        heading = re.match(r"^(#{1,6})\s+(.*)$", line.strip())
+        if heading:
+            body = heading.group(2).strip()
+            if body.lower() == "general":
+                skipping_general = True
+                continue
+            skipping_general = False
+            lines.append(f"{heading.group(1)} {body}" if body else heading.group(1))
+        elif skipping_general:
+            continue
+        else:
+            lines.append(line.rstrip())
+    cleaned = "\n".join(lines).strip()
+    return cleaned + "\n" if cleaned else ""
 
 
 def _build_reflection_prompt(
@@ -459,7 +476,9 @@ def _build_reflection_prompt(
         "You are analyzing Reflection corpus into a technical interest-area report.",
         "Corpus is Want skills, feedback, and applied-position analysis "
         "(not CV, not Have, not Self-introduction).",
-        "Report interest_area counts drive visible structure; do not dump tallies alone.",
+        "Visible draft is your analysis notes after cleanup (not report-shaped "
+        "prose); the technical report with counts stays hidden Update write-input.",
+        "Do not invent a catch-all synthetic interest bucket for missing areas.",
     ]
     if mode == "update":
         parts.append(
@@ -637,12 +656,14 @@ def _prepare_reflection(
     *,
     mode: str,
 ) -> dict[str, Any]:
-    """Reflection: Want + feedback + applied-position analysis → report → visible text.
+    """Reflection: Want + feedback + applied → hidden report + notes-as-visible draft.
 
-    ADR-0008: never invent a synthetic interest bucket. All slices empty or
-    invalid (no interest signals) → insufficient/skip (not accept-ready).
-    Unusable model/system result with usable corpus remaining → hard-fail
-    (committed / report / date unchanged).
+    ADR-0008: never invent a synthetic interest bucket. Visible draft is model
+    analysis notes after documented cleanup (not canned report prose). All
+    slices empty or invalid (no interest signals) → insufficient/skip (not
+    accept-ready). Unusable model/system result with usable corpus remaining →
+    hard-fail (committed / report / date unchanged). Empty notes after cleanup
+    → hard-fail (S2).
     """
     clear_pending_reflection_report(profile)
     prior = load_block_text("reflection", profile)
@@ -657,55 +678,130 @@ def _prepare_reflection(
     if not slice_counts:
         raise ReflectionInsufficientError(_reflection_insufficient_message())
     prior_report = load_reflection_report(profile) if mode == "update" else ""
-    if mode == "update":
-        counts = _interest_counts_from_sources(
-            want,
-            feedback,
-            applied,
-            base=_parse_report_counts(prior_report),
+
+    def _report_from_leftover(
+        w: list[str],
+        fb: list[str],
+        ap: list[str],
+    ) -> str:
+        """Hidden report counts from the corpus leftover actually sent to the model."""
+        if mode == "update":
+            leftover_counts = _interest_counts_from_sources(
+                w,
+                fb,
+                ap,
+                base=_parse_report_counts(prior_report),
+            )
+        else:
+            leftover_counts = _interest_counts_from_sources(w, fb, ap, base=None)
+        return _format_reflection_report(leftover_counts)
+
+    # Pre-fit report for fit measurement; rebuilt from leftover after fit / overflow drop.
+    report = _report_from_leftover(want, feedback, applied)
+    report_for_prompt = prior_report if mode == "update" else report
+
+    def _reflection_full_prompt(
+        w: list[str],
+        fb: list[str],
+        ap: list[str],
+    ) -> str:
+        built = _build_reflection_prompt(
+            report=report_for_prompt,
+            want=w,
+            feedback=fb,
+            applied=ap,
+            mode=mode,
         )
-    else:
-        counts = dict(slice_counts)
-    report = _format_reflection_report(counts)
-    prompt = _build_reflection_prompt(
-        report=prior_report if mode == "update" else report,
+        if mode == "update":
+            built = built + "\n\nUPDATED TECHNICAL ANALYSIS REPORT:\n" + report
+        return built
+
+    set_progress_phase("reflection", PHASE_FITTING_CONTEXT)
+    soft_note = ""
+    want, feedback, applied, fit_note = fit_reflection_corpus(
         want=want,
         feedback=feedback,
         applied=applied,
+        profile=profile,
         mode=mode,
+        build_prompt=_reflection_full_prompt,
+        prepare_error=ReflectionPrepareError,
     )
-    if mode == "update":
-        prompt = prompt + "\n\nUPDATED TECHNICAL ANALYSIS REPORT:\n" + report
+    if fit_note:
+        soft_note = _join_soft_notes(soft_note, fit_note)
+    # Stage / prompt report from fitted leftover (not pre-fit full corpus).
+    report = _report_from_leftover(want, feedback, applied)
+    report_for_prompt = prior_report if mode == "update" else report
+    prompt = _reflection_full_prompt(want, feedback, applied)
     try:
         set_progress_phase("reflection", PHASE_CALLING_MODEL)
         notes = _run_llm(llm, prompt, profile)
     except Exception as exc:
-        # ADR-0008: model/system fail → hard-fail cue; do not invent a bucket.
-        raise ReflectionPrepareError(
-            _reflection_hard_fail_message(mode, str(exc) or type(exc).__name__)
-        ) from exc
-    if not (notes or "").strip():
+        if reflection_looks_like_context_overflow(exc):
+            # ADR-0008 S3 Success: lower-priority slices remain and Want alone
+            # fits → drop applied then feedback, soft-note, retry once (mirror SI).
+            # Decision 7 refuse only when leftover still will not fit.
+            if applied or feedback:
+                report = _report_from_leftover(want, [], [])
+                report_for_prompt = prior_report if mode == "update" else report
+                leftover_prompt = _reflection_full_prompt(want, [], [])
+                leftover_fits = prompt_fits_context(leftover_prompt, profile)
+            else:
+                leftover_fits = False
+            if (applied or feedback) and leftover_fits:
+                drop_parts: list[str] = []
+                if applied:
+                    applied = []
+                    drop_parts.append(
+                        "Applied-position analysis was dropped for Reflection context fit"
+                    )
+                if feedback:
+                    feedback = []
+                    drop_parts.append(
+                        "Feedback was dropped for Reflection context fit; continuing on Want"
+                    )
+                soft_note = _join_soft_notes(soft_note, ". ".join(drop_parts))
+                prompt = leftover_prompt
+                try:
+                    set_progress_phase("reflection", PHASE_CALLING_MODEL)
+                    notes = _run_llm(llm, prompt, profile)
+                except Exception as retry_exc:
+                    if reflection_looks_like_context_overflow(retry_exc):
+                        raise ReflectionPrepareError(
+                            reflection_context_fit_refuse_message(mode=mode)
+                        ) from retry_exc
+                    raise ReflectionPrepareError(
+                        _reflection_hard_fail_message(
+                            mode, str(retry_exc) or type(retry_exc).__name__
+                        )
+                    ) from retry_exc
+            else:
+                raise ReflectionPrepareError(
+                    reflection_context_fit_refuse_message(mode=mode)
+                ) from exc
+        else:
+            # ADR-0008: model/system fail → hard-fail cue; do not invent a bucket.
+            raise ReflectionPrepareError(
+                _reflection_hard_fail_message(mode, str(exc) or type(exc).__name__)
+            ) from exc
+    set_progress_phase("reflection", PHASE_SHAPING_OUTPUT)
+    draft = _cleanup_reflection_notes(notes)
+    if not draft.strip():
         raise ReflectionPrepareError(
             _reflection_hard_fail_message(
                 mode,
                 "the model returned empty or unusable analysis notes",
             )
         )
-    set_progress_phase("reflection", PHASE_SHAPING_OUTPUT)
-    draft = _visible_reflection_from_report(report)
-    if not draft.strip():
-        raise ReflectionPrepareError(
-            _reflection_hard_fail_message(
-                mode,
-                "visible Reflection was empty after report shaping",
-            )
-        )
     set_pending_reflection_report(profile, report)
-    return {
+    result: dict[str, Any] = {
         "draft": draft,
         "committed": prior,
         "diff_html": render_portrait_diff_html(prior, draft),
     }
+    if soft_note:
+        result["soft_note"] = soft_note
+    return result
 
 
 def prepare(block_id: str, db_path: str, profile: AppConfig, llm: Any, mode: str) -> dict[str, Any]:
