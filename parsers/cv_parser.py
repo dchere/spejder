@@ -38,10 +38,11 @@ def _extract_pdf_text(path: str, max_chars: int) -> str:
 
 
 def load_cv_text(cv_path: str, max_chars: int = 40000) -> str:
-    """Load text from a single file or a directory of text/markdown files.
+    """Load text from a single CV file (file-only; directories are unusable).
 
     Plain-text files keep UTF-8 reading. A ``.pdf`` file uses the extractable
     text layer only (no OCR); empty/scanned PDFs yield an empty string.
+    A directory path returns ``""`` — no merge-all corpus (ADR-0011).
     """
     path = (cv_path or "").strip()
     if not path:
@@ -61,35 +62,5 @@ def load_cv_text(cv_path: str, max_chars: int = 40000) -> str:
             )
             return ""
 
-    if os.path.isdir(path):
-        chunks: list[str] = []
-        total = 0
-        allowed_ext = {".txt", ".md", ".rst", ".eml"}
-        for root, _, files in os.walk(path):
-            for name in files:
-                ext = os.path.splitext(name)[1].lower()
-                if ext and ext not in allowed_ext:
-                    continue
-                fp = os.path.join(root, name)
-                try:
-                    with open(fp, encoding="utf-8", errors="ignore") as f:
-                        content = f.read()
-                except Exception as exc:
-                    logger.warning(
-                        "Failed to read CV file %s (%s)",
-                        fp,
-                        exc.__class__.__name__,
-                    )
-                    continue
-                if not content:
-                    continue
-                header = f"\n\n[CV_FILE {fp}]\n"
-                part = header + content
-                remaining = max_chars - total
-                if remaining <= 0:
-                    return "".join(chunks)
-                chunks.append(part[:remaining])
-                total += min(len(part), remaining)
-        return "".join(chunks)
-
+    # Directory (or missing path): unusable for shared CV load — no multi-file merge.
     return ""

@@ -218,6 +218,10 @@
 
             async function syncSkillsFromCv(btnEl) {
                 const statusEl = document.getElementById('skills-sync-status');
+                if (btnEl && btnEl.disabled) {
+                    return;
+                }
+                const priorHint = statusEl ? statusEl.textContent : '';
                 if (btnEl) btnEl.disabled = true;
                 if (statusEl) statusEl.textContent = 'Syncing from CV…';
                 try {
@@ -227,7 +231,8 @@
                     });
                     const data = await response.json();
                     if (!response.ok || !data.ok) {
-                        throw new Error(data.error || 'Request failed');
+                        const hint = data.hint || data.message || data.error || 'Request failed';
+                        throw new Error(hint);
                     }
                     const extracted = Number(data.extracted || 0);
                     const total = Number(data.total_user_skills || 0);
@@ -236,7 +241,7 @@
                     }
                     window.location.reload();
                 } catch (err) {
-                    if (statusEl) statusEl.textContent = '';
+                    if (statusEl) statusEl.textContent = err.message || priorHint || '';
                     alert(`Failed to sync skills from CV: ${err.message}`);
                     if (btnEl) btnEl.disabled = false;
                 }

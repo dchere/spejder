@@ -130,8 +130,8 @@
                 <button type="button" id="btn-delete-selected" class="delete-skill-btn" disabled onclick="deleteSelectedSkills(this)" title="Delete = remove without teaching">Delete selected</button>
                 {% endif %}
                 <div class="skills-bulk-bar-end">
-                    <button type="button" id="btn-sync-from-cv" class="skills-sync-btn" onclick="syncSkillsFromCv(this)" title="Extract skills from your CV (default_cv_path) and merge into Have">Sync from CV</button>
-                    <span id="skills-sync-status" class="skills-sync-status" aria-live="polite"></span>
+                    <button type="button" id="btn-sync-from-cv" class="skills-sync-btn" onclick="syncSkillsFromCv(this)" title="Extract skills from your CV (default_cv_path) and merge into Have"{% if not sync_from_cv_enabled %} disabled{% endif %}>Sync from CV</button>
+                    <span id="skills-sync-status" class="skills-sync-status" aria-live="polite">{% if not sync_from_cv_enabled and sync_from_cv_hint %}{{ sync_from_cv_hint }}{% endif %}</span>
                 </div>
             </div>
             <div class="skills-table-scroll">
@@ -564,7 +564,19 @@
 
             document.addEventListener('DOMContentLoaded', async () => {
                 await initPageReportMtime();
-                initTabFromUrl();
+                // ADR-0011: load Profile path-validity before tab choice so startup
+                // can land on Profile when path problems exist.
+                if (typeof refreshProfileFromServer === 'function') {
+                    await refreshProfileFromServer();
+                }
+                if (
+                    typeof profileSessionShouldOpenFirst === 'function'
+                    && profileSessionShouldOpenFirst()
+                ) {
+                    setMode('profile');
+                } else {
+                    initTabFromUrl();
+                }
                 applyShowHiddenFilter();
                 refreshCounts();
             });

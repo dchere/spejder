@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any, Optional
+
+from spejder.core import resolve_user_path
 
 READONLY_FIELDS = frozenset(
     {
@@ -10,6 +13,126 @@ READONLY_FIELDS = frozenset(
         "bad_cloud_seeded",
     }
 )
+
+# Profile path-validity ownership (ADR-0011): field names + rule kinds.
+PATH_FIELD_RULES: dict[str, str] = {
+    "default_inbox": "existing_directory",
+    "default_db": "creatable_file",
+    "default_report_dir": "creatable_directory",
+    "career_alert_artifacts_dir": "creatable_directory",
+    "default_portrait_path": "creatable_file",
+    "default_model": "optional_existing_file",
+    "language_checker_model_path": "optional_existing_file",
+    "language_translation_model_1": "optional_existing_file",
+    "language_translation_model_2": "optional_existing_file",
+    "language_translation_model_3": "optional_existing_file",
+    "default_cv_path": "optional_cv_file",
+}
+
+PATH_FIELD_NAMES = tuple(PATH_FIELD_RULES.keys())
+
+
+def _ok_entry() -> dict[str, Any]:
+    return {"ok": True, "reason": "", "cue": "none"}
+
+
+def _invalid_entry(reason: str) -> dict[str, Any]:
+    return {"ok": False, "reason": reason, "cue": "invalid"}
+
+
+def _parent_creatable_or_writable(path: str) -> bool:
+    """True when the parent of ``path`` exists and is writable, or can be created."""
+    parent = os.path.dirname(os.path.abspath(path)) or os.path.abspath(os.sep)
+    if os.path.isdir(parent):
+        return os.access(parent, os.W_OK)
+    walk = parent
+    while walk and not os.path.exists(walk):
+        nxt = os.path.dirname(walk)
+        if nxt == walk:
+            break
+        walk = nxt
+    return bool(walk) and os.path.isdir(walk) and os.access(walk, os.W_OK)
+
+
+def check_resolved_path_rule(raw_value: Any, rule: str) -> dict[str, Any]:
+    """Validate one path field after Spejder path resolution. Invalid-only cues."""
+    text = "" if raw_value is None else str(raw_value).strip()
+
+    if rule == "optional_existing_file":
+        if not text:
+            return _ok_entry()
+        resolved = resolve_user_path(text)
+        if os.path.isfile(resolved):
+            return _ok_entry()
+        if os.path.isdir(resolved):
+            return _invalid_entry("must be an existing file, not a directory")
+        return _invalid_entry("file not found")
+
+    if rule == "optional_cv_file":
+        if not text:
+            return _ok_entry()
+        resolved = resolve_user_path(text)
+        if os.path.isdir(resolved):
+            return _invalid_entry("CV path must be a file, not a directory")
+        if not os.path.isfile(resolved):
+            return _invalid_entry("CV file not found")
+        if not os.access(resolved, os.R_OK):
+            return _invalid_entry("CV file is not readable")
+        try:
+            size = os.path.getsize(resolved)
+        except OSError:
+            return _invalid_entry("CV file is not readable")
+        if size <= 0:
+            return _invalid_entry("CV file is empty")
+        # Non-empty PDF counts as a valid CV file; text layer checked at use time.
+        if resolved.lower().endswith(".pdf"):
+            return _ok_entry()
+        try:
+            with open(resolved, encoding="utf-8", errors="ignore") as handle:
+                content = handle.read(64)
+        except OSError:
+            return _invalid_entry("CV file is not readable")
+        if not content.strip():
+            return _invalid_entry("CV file is empty")
+        return _ok_entry()
+
+    if not text:
+        if rule == "existing_directory":
+            return _invalid_entry("inbox path is required")
+        if rule == "creatable_file":
+            return _invalid_entry("path is required")
+        if rule == "creatable_directory":
+            return _invalid_entry("directory path is required")
+        return _invalid_entry("path is required")
+
+    resolved = resolve_user_path(text)
+
+    if rule == "existing_directory":
+        if os.path.isdir(resolved):
+            return _ok_entry()
+        if os.path.isfile(resolved):
+            return _invalid_entry("must be an existing directory, not a file")
+        return _invalid_entry("directory not found")
+
+    if rule == "creatable_file":
+        if os.path.exists(resolved):
+            if os.path.isfile(resolved):
+                return _ok_entry()
+            return _invalid_entry("path exists but is not a file")
+        if _parent_creatable_or_writable(resolved):
+            return _ok_entry()
+        return _invalid_entry("parent directory is not creatable or writable")
+
+    if rule == "creatable_directory":
+        if os.path.exists(resolved):
+            if os.path.isdir(resolved):
+                return _ok_entry()
+            return _invalid_entry("path exists but is not a directory")
+        if _parent_creatable_or_writable(resolved):
+            return _ok_entry()
+        return _invalid_entry("parent directory is not creatable or writable")
+
+    return _invalid_entry("unknown path rule")
 
 GROUP_ORDER = (
     "keywords_scoring",

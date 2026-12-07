@@ -1,5 +1,7 @@
 # spejder.managers.dashboard_manager
 
+Accepted scenarios: [ADR-0011](../docs/adr/0011-profile-path-validity-ownership-and-cues.md) (Skills sync-from-CV button enablement/hint from Profile CV readiness flags at render time).
+
 **Purpose:**
 Generate HTML dashboards for the reporting modules.
 

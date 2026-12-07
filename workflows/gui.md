@@ -28,6 +28,6 @@ Main-dashboard **Enough for today** (`POST /api/shutdown`) ends **this** `serve_
 `serve_gui` constructs one process-wide `SkillsRematerializeCoordinator` (see `skills_rematerialize.py` / `job_enrichment.md`), passes it into `populate_missing_dashboard_skills` for sync batch drain, and into `create_app` / `ServerRuntime.skills_rematerialize` so `POST /api/job/clean-skills` can `ensure(job_id)` without a full inbox sync.
 
 **Profile persistence:**
-`_persist_runtime_profile` / `_reload_runtime_profile` are passed into the FastAPI app. Dashboard Profile save (`POST /api/profile/save`) writes the validated profile to `profile_path` and calls `reload_runtime_profile()` so the same live `runtime_profile` object used by Sync and scoring is updated in place.
+`_persist_runtime_profile` / `_reload_runtime_profile` are passed into the FastAPI app. Dashboard Profile save (`POST /api/profile/save`) writes the validated profile to `profile_path` and calls `reload_runtime_profile()` so the same live `runtime_profile` object used by Sync and scoring is updated in place. Path-validity ownership, invalid-only cues, Save path gate, and startup landing on Profile when path problems exist: [ADR-0011](../docs/adr/0011-profile-path-validity-ownership-and-cues.md).
 
 See `spejder/workflows.md` for the workflow-level summary.

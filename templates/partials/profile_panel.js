@@ -5,20 +5,54 @@
             let profileMeta = { fields: [], groups: [] };
             let profileCommitted = null;
             let profileDirty = false;
+            let pathFieldNames = new Set();
+            let pathValidityState = null;
+            let lastSaveClickable = null;
+            let profileSessionStartup = null;
+            let pathCheckTimer = null;
 
             function profileHasUnsavedChanges() {
                 return profileDirty;
             }
 
+            function profileHasPathProblems() {
+                return Boolean(pathValidityState && pathValidityState.has_path_problems);
+            }
+
+            function profileSaveClickable() {
+                if (typeof lastSaveClickable === 'boolean') {
+                    return lastSaveClickable;
+                }
+                return profileDirty && !profileHasPathProblems();
+            }
+
+            function applySaveChrome(saveChrome) {
+                if (saveChrome && typeof saveChrome.save_clickable === 'boolean') {
+                    lastSaveClickable = Boolean(saveChrome.save_clickable);
+                    return;
+                }
+                lastSaveClickable = null;
+            }
+
             function markProfileDirty() {
                 profileDirty = Object.keys(collectDirtyProfileValues()).length > 0;
+                lastSaveClickable = null;
                 updateProfileStatus();
             }
 
             function updateProfileStatus() {
                 const saveBtn = document.getElementById('btn-profile-save');
-                if (saveBtn) saveBtn.disabled = !profileDirty;
+                const saveClickable = profileSaveClickable();
+                if (saveBtn) saveBtn.disabled = !saveClickable;
                 if (!profileStatus) return;
+                if (profileHasPathProblems()) {
+                    const statusText = String(
+                        (pathValidityState && pathValidityState.status_text) || ''
+                    ).trim();
+                    profileStatus.textContent = statusText
+                        || 'Path problems — fix invalid paths before saving.';
+                    return;
+                }
                 if (profileDirty) {
                     profileStatus.textContent = 'Unsaved edits';
                     return;
@@ -43,6 +77,103 @@
                     err.className = 'profile-field-error';
                     err.textContent = errors[name];
                     field.appendChild(err);
+                });
+            }
+
+            function applyPathValidityCues(validity) {
+                pathValidityState = validity || null;
+                if (!profileForm) {
+                    updateProfileStatus();
+                    return;
+                }
+                pathFieldNames.forEach((name) => {
+                    const field = profileForm.querySelector(
+                        `.profile-field[data-field="${CSS.escape(name)}"]`
+                    );
+                    if (!field) return;
+                    field.classList.remove('invalid');
+                    field.querySelectorAll('.profile-field-error').forEach((el) => el.remove());
+                });
+                const fields = (validity && validity.fields) || {};
+                Object.keys(fields).forEach((name) => {
+                    const entry = fields[name] || {};
+                    if (String(entry.cue || '') !== 'invalid') return;
+                    const reason = String(entry.reason || '').trim();
+                    if (!reason) return;
+                    const field = profileForm.querySelector(
+                        `.profile-field[data-field="${CSS.escape(name)}"]`
+                    );
+                    if (!field) return;
+                    field.classList.add('invalid');
+                    const err = document.createElement('div');
+                    err.className = 'profile-field-error';
+                    err.textContent = reason;
+                    field.appendChild(err);
+                });
+                updateProfileStatus();
+            }
+
+            function collectPathFieldValues() {
+                const values = {};
+                const committed = profileCommitted || {};
+                pathFieldNames.forEach((name) => {
+                    if (!profileForm) {
+                        values[name] = committed[name];
+                        return;
+                    }
+                    const fieldEl = profileForm.querySelector(
+                        `.profile-field[data-field="${CSS.escape(name)}"]`
+                    );
+                    if (!fieldEl) {
+                        values[name] = committed[name];
+                        return;
+                    }
+                    const input = fieldEl.querySelector('input[type="text"]');
+                    values[name] = input ? input.value : (committed[name] || '');
+                });
+                return values;
+            }
+
+            async function checkProfilePathsLive() {
+                if (!pathFieldNames.size) return null;
+                try {
+                    const response = await fetch(apiUrl('/api/profile/check-paths'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            values: collectPathFieldValues(),
+                            dirty: profileDirty,
+                        }),
+                    });
+                    if (!response.ok) return null;
+                    const data = await response.json();
+                    if (!data.ok) return null;
+                    applySaveChrome(data.save_chrome);
+                    applyPathValidityCues(data.path_validity || null);
+                    return data;
+                } catch (_err) {
+                    return null;
+                }
+            }
+
+            function schedulePathCheck() {
+                if (pathCheckTimer) clearTimeout(pathCheckTimer);
+                pathCheckTimer = setTimeout(() => {
+                    pathCheckTimer = null;
+                    checkProfilePathsLive();
+                }, 150);
+            }
+
+            function wirePathFieldInput(input) {
+                if (!input || input.dataset.pathWired === '1') return;
+                input.dataset.pathWired = '1';
+                input.addEventListener('blur', () => {
+                    markProfileDirty();
+                    schedulePathCheck();
+                });
+                input.addEventListener('change', () => {
+                    markProfileDirty();
+                    schedulePathCheck();
                 });
             }
 
@@ -140,6 +271,7 @@
                         wrap.dataset.field = field.name;
                         wrap.dataset.widget = field.widget;
                         if (field.readonly) wrap.dataset.readonly = '1';
+                        if (pathFieldNames.has(field.name)) wrap.dataset.pathField = '1';
                         const label = document.createElement('div');
                         label.className = 'profile-field-label';
                         label.textContent = field.label || field.name;
@@ -186,7 +318,12 @@
                             input.type = 'text';
                             input.value = value === null || value === undefined ? '' : String(value);
                             input.disabled = Boolean(field.readonly);
-                            if (!field.readonly) input.addEventListener('input', markProfileDirty);
+                            if (!field.readonly) {
+                                input.addEventListener('input', markProfileDirty);
+                                if (pathFieldNames.has(field.name)) {
+                                    wirePathFieldInput(input);
+                                }
+                            }
                             wrap.appendChild(input);
                         }
                         if (field.help) {
@@ -251,25 +388,36 @@
             }
 
             async function refreshProfileFromServer() {
-                if (!profileForm) return;
+                if (!profileForm) return null;
                 try {
                     const response = await fetch(apiUrl('/api/profile'), { cache: 'no-store' });
-                    if (!response.ok) return;
+                    if (!response.ok) return null;
                     const data = await response.json();
-                    if (!data.ok) return;
+                    if (!data.ok) return null;
                     profileMeta = { fields: data.fields || [], groups: data.groups || [] };
                     profileCommitted = data.values || {};
                     profileDirty = false;
+                    profileSessionStartup = data.session_startup || null;
+                    pathFieldNames = new Set(
+                        Object.keys(((data.path_validity || {}).fields) || {})
+                    );
                     clearProfileFieldErrors();
                     renderProfileForm(profileCommitted, profileMeta.fields, profileMeta.groups);
-                    updateProfileStatus();
+                    applySaveChrome(data.save_chrome);
+                    applyPathValidityCues(data.path_validity || null);
+                    return data;
                 } catch (_err) {
                     if (profileStatus) profileStatus.textContent = 'Profile API unavailable';
+                    return null;
                 }
             }
 
             async function saveProfile(btnEl) {
                 if (!profileForm) return;
+                if (profileHasPathProblems()) {
+                    updateProfileStatus();
+                    return;
+                }
                 clearProfileFieldErrors();
                 const payload = collectDirtyProfileValues();
                 if (!Object.keys(payload).length) {
@@ -288,17 +436,44 @@
                     const data = await response.json();
                     if (!response.ok || !data.ok) {
                         if (data && data.errors) showProfileFieldErrors(data.errors);
+                        if (data && data.path_validity) {
+                            applySaveChrome(data.save_chrome);
+                            applyPathValidityCues(data.path_validity);
+                        } else if (data && data.errors) {
+                            // Path gate may return field errors without a path_validity block.
+                            lastSaveClickable = null;
+                            pathValidityState = {
+                                has_path_problems: true,
+                                status_text: data.error || 'Path problems — fix invalid paths before saving.',
+                                fields: Object.fromEntries(
+                                    Object.keys(data.errors).map((name) => [
+                                        name,
+                                        { ok: false, cue: 'invalid', reason: data.errors[name] },
+                                    ])
+                                ),
+                            };
+                            updateProfileStatus();
+                        }
                         throw new Error(data.error || 'Save failed');
                     }
                     profileCommitted = data.values || Object.assign({}, profileCommitted || {}, payload);
                     profileDirty = false;
+                    if (data.path_validity) {
+                        pathFieldNames = new Set(
+                            Object.keys((data.path_validity.fields) || {})
+                        );
+                    }
                     renderProfileForm(profileCommitted, profileMeta.fields, profileMeta.groups);
-                    updateProfileStatus();
+                    applySaveChrome(data.save_chrome);
+                    applyPathValidityCues(data.path_validity || null);
+                    if (!data.path_validity) {
+                        await checkProfilePathsLive();
+                    }
                 } catch (err) {
                     updateProfileStatus();
                     alert(`Failed to save profile: ${err.message}`);
                 } finally {
-                    if (btnEl) btnEl.disabled = !profileDirty;
+                    if (btnEl) btnEl.disabled = !profileSaveClickable();
                 }
             }
 
@@ -306,4 +481,10 @@
                 btnProfile.addEventListener('click', () => setMode('profile'));
             }
             window.saveProfile = saveProfile;
+            window.refreshProfileFromServer = refreshProfileFromServer;
+            window.profileSessionShouldOpenFirst = function profileSessionShouldOpenFirst() {
+                return Boolean(
+                    profileSessionStartup && profileSessionStartup.open_profile_first
+                );
+            };
             updateProfileStatus();
