@@ -15,6 +15,13 @@ ADR-0006 S2 is superseded by ADR-0007 S1 — those scenario tests live in
 
 ADR-0006 S5 is superseded by ADR-0008 S1 — those scenario tests live in
 `test_adr0008_reflection_no_invented_bucket.py` (S5 class removed here).
+
+ADR-0006 S8 — CV corpus from plain text or PDF (extract success; Empty A / Failure A
+empty/missing/unusable CV; Empty B / Failure B missing PDF tooling on an existing
+PDF; Conflict absent-.pdf-path + tooling missing) lives in
+``Adr0006S8CvPlainTextOrPdfTest`` below. Empty B also covers the dashboard
+Generate/Update path: soft_note must appear in shared `.block-status` (JS assigns
+it; API JSON alone is not enough).
 """
 
 from __future__ import annotations
@@ -28,6 +35,8 @@ import unittest
 from datetime import date, datetime, timezone
 from unittest.mock import MagicMock, patch
 
+from fastapi.testclient import TestClient
+
 from spejder.config import AppConfig
 from spejder.db import (
     ensure_db,
@@ -38,6 +47,7 @@ from spejder.db import (
 )
 from spejder.db.connection import _connect
 from spejder.managers.dashboard_manager import _render_html_dashboard
+from spejder.server import create_app
 
 SI_BLOCK = "portrait"  # committed Self-introduction block id (file beside portrait path)
 PERSON_TRUTH_P = "PERSON_TRUTH_P"
@@ -1645,6 +1655,1089 @@ class Adr0006S7VoiceBoundaryTest(_Adr0006Case):
         self.assertIn("ON_OR_AFTER_D_LETTER", day_prompt)
         self.assertNotIn("BEFORE_D_LETTER", day_prompt)
         self.assertRegex(day_prompt, r"(?i)preserve|minimal")
+
+
+# ---------------------------------------------------------------------------
+# S8 — CV corpus from plain text or PDF
+# ---------------------------------------------------------------------------
+
+# Distinctive extractable PDF person CV (must appear as the CV corpus slice).
+PDF_CV_PERSON_TEXT = (
+    "Senior Python engineer PDF_CV_EXTRACT_MARKER collaborates on APIs."
+)
+# Plain-text CV marker (unchanged reading path).
+PLAIN_CV_PERSON_TEXT = (
+    "Senior Python engineer PLAIN_CV_TEXT_MARKER collaborates on APIs."
+)
+HAVE_USABLE_S8 = "have_usable_s8_marker"
+# Would only appear if Spejder invents CV / runs OCR on empty/missing/unusable CV.
+INVENTED_CV_WORDING = "INVENTED_CV_WORDING_S8_MARKER"
+OCR_CV_WORDING = "OCR_CV_TEXT_S8_MARKER"
+WANT_EXCLUDED_S8 = "want_excluded_s8_marker"
+FEEDBACK_EXCLUDED_S8 = "FEEDBACK_EXCLUDED_S8_MARKER"
+RAW_LETTER_EXCLUDED_S8 = "RAW_LETTER_BODY_EXCLUDED_S8_MARKER"
+# Product-facing cue that expected PDF tooling is missing (ADR-0006 S8 Empty B /
+# Failure B). Raw ImportError text alone (e.g. "No module named 'pypdf'") is not
+# this cue.
+_PDF_TOOLING_MISSING_CUE = re.compile(
+    r"pdf\s+tooling\s+is\s+missing|"
+    r"missing\s+(?:expected\s+)?pdf\s+tooling|"
+    r"pdf\s+tooling\s+missing",
+    re.IGNORECASE,
+)
+
+
+def _write_bytes(path: str, data: bytes) -> None:
+    directory = os.path.dirname(os.path.abspath(path))
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    with open(path, "wb") as handle:
+        handle.write(data)
+
+
+def _minimal_pdf_with_text_layer(text: str) -> bytes:
+    """Hand-built PDF whose extractable text layer contains ``text`` (no PDF libs)."""
+    esc = (
+        text.replace("\\", "\\\\")
+        .replace("(", "\\(")
+        .replace(")", "\\)")
+    )
+    stream = f"BT\n/F1 12 Tf\n72 720 Td\n({esc}) Tj\nET\n".encode("latin-1")
+    objects = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        (
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n"
+        ),
+        (
+            f"4 0 obj\n<< /Length {len(stream)} >>\nstream\n".encode("latin-1")
+            + stream
+            + b"endstream\nendobj\n"
+        ),
+        b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objects:
+        offsets.append(len(out))
+        out.extend(obj)
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objects) + 1}\n".encode("ascii"))
+    out.extend(b"0000000000 65535 f \n")
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    out.extend(
+        (
+            f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
+            f"startxref\n{xref_pos}\n%%EOF\n"
+        ).encode("ascii")
+    )
+    return bytes(out)
+
+
+def _minimal_pdf_no_usable_text_layer() -> bytes:
+    """Hand-built PDF with an empty content stream (no text operators / no OCR)."""
+    stream = b""
+    objects = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        (
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Contents 4 0 R /Resources << >> >>\nendobj\n"
+        ),
+        (
+            f"4 0 obj\n<< /Length {len(stream)} >>\nstream\n".encode("ascii")
+            + stream
+            + b"endstream\nendobj\n"
+        ),
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objects:
+        offsets.append(len(out))
+        out.extend(obj)
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objects) + 1}\n".encode("ascii"))
+    out.extend(b"0000000000 65535 f \n")
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    out.extend(
+        (
+            f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
+            f"startxref\n{xref_pos}\n%%EOF\n"
+        ).encode("ascii")
+    )
+    return bytes(out)
+
+
+def _cv_section_from_prompt(prompt: str) -> str:
+    """Return the CV TEXT corpus slice from a Self-introduction write prompt."""
+    marker = "CV TEXT:"
+    if marker not in prompt:
+        return ""
+    after = prompt.split(marker, 1)[1]
+    # Next labeled section or end.
+    for next_label in (
+        "\nSKILLS I HAVE",
+        "\nPROCESSED LETTER ACCENTS",
+        "\nPRIOR COMMITTED",
+        "\nSKILLS TO LEARN",
+        "\nSKILLS NOT FOR ME",
+    ):
+        if next_label in after:
+            after = after.split(next_label, 1)[0]
+            break
+    return after.strip()
+
+
+def _missing_pdf_tooling():
+    """Simulate expected PDF tooling missing without uninstalling ``pypdf``.
+
+    Raises ``ImportError`` on the PDF extract path — the product's distinct
+    failure-to-read signal for missing install-expectation tooling.
+    """
+
+    def _boom(*_args, **_kwargs):
+        raise ImportError("No module named 'pypdf'")
+
+    return patch("spejder.parsers.cv_parser._extract_pdf_text", side_effect=_boom)
+
+
+def _s8_block_message(result: dict | None = None, error: str | None = None) -> str:
+    """Self-introduction block user-visible message after Generate/Update."""
+    parts = [
+        str((result or {}).get(key) or "")
+        for key in ("soft_note", "note", "status", "fit_note", "message")
+    ]
+    if error is not None:
+        parts.append(str(error))
+    return " ".join(parts).strip()
+
+
+def _s8_shared_status(bp, profile) -> str:
+    """Shared status chrome text for the Self-introduction block (after Copy)."""
+    status_fn = getattr(bp, "progress_status", None)
+    if not callable(status_fn):
+        return ""
+    try:
+        status = status_fn(SI_BLOCK, profile) or {}
+    except Exception:  # noqa: BLE001 — seam optional for assertion surface
+        return ""
+    if not isinstance(status, dict):
+        return ""
+    return " ".join(
+        str(status.get(key) or "")
+        for key in ("message", "status_text", "chrome_status", "shared_status", "error")
+    ).strip()
+
+
+def _has_pdf_tooling_missing_cue(*texts: str) -> bool:
+    return bool(_PDF_TOOLING_MISSING_CUE.search(" ".join(texts)))
+
+
+def _create_portrait_api_client(tmpdir: str, profile: AppConfig, db_path: str) -> TestClient:
+    """Portrait TestClient with a model path so Generate/Update may run."""
+    app = create_app(
+        db_path=db_path,
+        profile_path=os.path.join(tmpdir, "profile.json"),
+        runtime_profile=profile,
+        model_path="/fake/model.gguf",
+        report_dir=os.path.join(tmpdir, "outbox"),
+        get_title_translation_llm=lambda: None,
+        persist_runtime_profile=lambda: None,
+        reload_runtime_profile=lambda: None,
+        queue_dashboard_rebuild=lambda reason="": None,
+        cli_verbose=False,
+    )
+    return TestClient(app)
+
+
+def _extract_js_function_body(text: str, name: str) -> str:
+    pattern = re.compile(
+        rf"(?:async\s+)?function\s+{re.escape(name)}\s*\([^)]*\)\s*\{{",
+        re.MULTILINE,
+    )
+    match = pattern.search(text)
+    if not match:
+        return ""
+    start = match.end() - 1
+    depth = 0
+    for i, ch in enumerate(text[start:], start=start):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start + 1 : i]
+    return ""
+
+
+def _js_assigns_soft_note_to_block_status(page_html: str) -> bool:
+    """True when dashboard Generate/Update success path puts soft_note into `.block-status`."""
+    action = _extract_js_function_body(page_html, "_bootstrapBlockAction")
+    update = _extract_js_function_body(page_html, "updatePortraitStatus")
+    surface = f"{action}\n{update}"
+    if not re.search(r"\bsoft_note\b", surface):
+        return False
+    return bool(
+        re.search(
+            r"status\.textContent\s*=[^;]*soft_note|"
+            r"soft_note[^;\n]*status\.textContent",
+            surface,
+            flags=re.IGNORECASE,
+        )
+    )
+
+
+def _dashboard_block_status_after_prepare(payload: dict, page_html: str) -> str:
+    """Operator-visible shared `.block-status` after dashboard Generate/Update success.
+
+    Soft_note counts only when the dashboard JS assigns it into that status text
+    (alone or combined with Review draft). Raw API JSON soft_note is not enough.
+    """
+    parts: list[str] = []
+    if _js_assigns_soft_note_to_block_status(page_html):
+        soft = str(payload.get("soft_note") or "").strip()
+        if soft:
+            parts.append(soft)
+    if str(payload.get("draft") or "").strip():
+        parts.append("Review draft — edit if needed, then Save")
+    return " ".join(parts).strip()
+
+
+class Adr0006S8CvPlainTextOrPdfTest(_Adr0006Case):
+    def _profile_s8(self, *, have: list[str] | None = None, want: list[str] | None = None):
+        profile = _profile_with_langs("da", portrait_path=self.portrait_path)
+        profile.default_cv_path = self.cv_path
+        profile.user_skills = list(have) if have is not None else [HAVE_USABLE_S8, "python"]
+        profile.missing_skills_suggestions = (
+            list(want) if want is not None else [WANT_EXCLUDED_S8]
+        )
+        return profile
+
+    def _seed_excluded_want_feedback_raw(self) -> None:
+        job = _insert_applied(
+            self.db_path, "https://example.com/s8-excluded", company="S8ExCo"
+        )
+        _force_cover_letter(
+            self.db_path,
+            job,
+            (
+                f"Dear Hiring Manager,\n{RAW_LETTER_EXCLUDED_S8}\n"
+                f"Email {CONTACT_C}."
+            ),
+        )
+        fb = _insert_applied(self.db_path, "https://example.com/s8-fb", company="S8FbCo")
+        set_job_interview_stopped(self.db_path, fb, True)
+        set_job_company_feedback(self.db_path, fb, FEEDBACK_EXCLUDED_S8)
+
+    def test_adr0006_s8_success_pdf_extracted_text_is_cv_corpus_slice(self):
+        """ADR-0006 S8 Success (PDF): extractable PDF → CV slice is that text; no invent."""
+        self.cv_path = os.path.join(self.tmpdir, "CV.pdf")
+        _write_bytes(self.cv_path, _minimal_pdf_with_text_layer(PDF_CV_PERSON_TEXT))
+        profile = self._profile_s8()
+        bp = _bootstrap()
+        self._seed_excluded_want_feedback_raw()
+
+        # Echo CV-backed person corpus so accept can reflect it.
+        draft = f"I collaborate on APIs. {PDF_CV_PERSON_TEXT}"
+        llm = _mock_llm(draft)
+        result = bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
+        prompt = self._prompt(llm)
+        cv_slice = _cv_section_from_prompt(prompt)
+
+        self.assertIn(
+            PDF_CV_PERSON_TEXT,
+            cv_slice,
+            msg=(
+                "ADR-0006 S8 Success (PDF): write input must include extracted PDF "
+                "text as the full CV corpus slice"
+            ),
+        )
+        # Same role as plain-text CV: readable CV body, not raw PDF structure dump.
+        for noise in ("%PDF", "/Type /Catalog", "endobj", "startxref"):
+            self.assertNotIn(
+                noise,
+                cv_slice,
+                msg=(
+                    "ADR-0006 S8 Success (PDF): CV corpus slice must be extracted "
+                    f"text, not raw PDF bytes (found {noise!r})"
+                ),
+            )
+        self.assertNotIn(WANT_EXCLUDED_S8, prompt.lower())
+        self.assertNotIn(FEEDBACK_EXCLUDED_S8, prompt)
+        self.assertNotIn(RAW_LETTER_EXCLUDED_S8, prompt)
+        self.assertNotIn(INVENTED_CV_WORDING, prompt)
+        self.assertNotIn(INVENTED_CV_WORDING, result["draft"])
+
+        bp.accept_block(SI_BLOCK, profile, result["draft"])
+        saved = bp.load_block_text(SI_BLOCK, profile)
+        self.assertEqual(saved, result["draft"])
+        self.assertIn(
+            "PDF_CV_EXTRACT_MARKER",
+            saved,
+            msg=(
+                "ADR-0006 S8 Success (PDF): after accept, committed Self-introduction "
+                "reflects that CV-backed person corpus"
+            ),
+        )
+        self.assertNotIn(INVENTED_CV_WORDING, saved)
+
+    def test_adr0006_s8_success_plain_text_cv_reading_unchanged(self):
+        """ADR-0006 S8 Success (plain text): plain-text CV is the CV slice; reading unchanged."""
+        self.cv_path = os.path.join(self.tmpdir, "CV.txt")
+        _write(self.cv_path, PLAIN_CV_PERSON_TEXT)
+        profile = self._profile_s8()
+        bp = _bootstrap()
+        self._seed_excluded_want_feedback_raw()
+
+        draft = f"I collaborate on APIs. {PLAIN_CV_PERSON_TEXT}"
+        llm = _mock_llm(draft)
+        result = bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
+        prompt = self._prompt(llm)
+        cv_slice = _cv_section_from_prompt(prompt)
+
+        self.assertEqual(
+            cv_slice,
+            PLAIN_CV_PERSON_TEXT,
+            msg=(
+                "ADR-0006 S8 Success (plain text): write input must include that "
+                "plain-text CV as the full CV corpus slice"
+            ),
+        )
+        self.assertNotIn(WANT_EXCLUDED_S8, prompt.lower())
+        self.assertNotIn(FEEDBACK_EXCLUDED_S8, prompt)
+        self.assertNotIn(RAW_LETTER_EXCLUDED_S8, prompt)
+
+        bp.accept_block(SI_BLOCK, profile, result["draft"])
+        self.assertEqual(bp.load_block_text(SI_BLOCK, profile), result["draft"])
+        self.assertIn("PLAIN_CV_TEXT_MARKER", bp.load_block_text(SI_BLOCK, profile))
+
+    def _point_cv_at_unusable(self, kind: str) -> None:
+        """Point profile CV location at an empty/missing/unusable CV of ``kind``."""
+        if kind == "empty_pdf":
+            self.cv_path = os.path.join(self.tmpdir, "CV_scanned.pdf")
+            _write_bytes(self.cv_path, _minimal_pdf_no_usable_text_layer())
+        elif kind == "empty_txt":
+            self.cv_path = os.path.join(self.tmpdir, "CV_empty.txt")
+            _write(self.cv_path, "")
+        elif kind == "missing_path":
+            self.cv_path = os.path.join(self.tmpdir, "missing", "no_such_cv.txt")
+            # Do not create the path — missing file is the unusable kind.
+        else:
+            raise AssertionError(f"ADR-0006 S8: unknown unusable CV kind {kind!r}")
+
+    def test_adr0006_s8_empty_a_unusable_cv_continues_with_have(self):
+        """ADR-0006 S8 Empty A: any empty/missing/unusable CV + Have → omit CV; continue; may save."""
+        # Same Then for empty PDF / empty plain text / missing path (shared row).
+        bp = _bootstrap()
+        usable_draft = f"I work with {HAVE_USABLE_S8} and collaborate broadly."
+        for kind in ("empty_pdf", "empty_txt", "missing_path"):
+            with self.subTest(kind=kind):
+                # Distinct blocks dir per kind (meta/date keyed by portrait directory).
+                kind_dir = os.path.join(self.tmpdir, f"s8_empty_a_{kind}")
+                os.makedirs(kind_dir, exist_ok=True)
+                self.portrait_path = os.path.join(kind_dir, "portrait.txt")
+                self._point_cv_at_unusable(kind)
+                profile = self._profile_s8(have=[HAVE_USABLE_S8, "python"])
+
+                # Absent committed + absent date
+                self.assertEqual(bp.load_block_text(SI_BLOCK, profile), "")
+                self.assertIsNone(bp.last_generated_day(SI_BLOCK, profile))
+                llm = _mock_llm(usable_draft)
+                try:
+                    result_absent = bp.prepare_generate(
+                        SI_BLOCK, self.db_path, profile, llm
+                    )
+                except Exception as exc:  # noqa: BLE001 — Then: continues, not refuse
+                    self.fail(
+                        "ADR-0006 S8 Empty A: Generate must continue with usable Have "
+                        f"when CV is empty/missing/unusable ({kind}) (got {exc!r})"
+                    )
+                prompt_absent = self._prompt(llm)
+                cv_slice_absent = _cv_section_from_prompt(prompt_absent)
+                self.assertFalse(
+                    cv_slice_absent.strip(),
+                    msg=(
+                        "ADR-0006 S8 Empty A: CV slice must be omitted/empty for "
+                        f"empty/missing/unusable CV ({kind})"
+                    ),
+                )
+                self.assertIn(
+                    HAVE_USABLE_S8,
+                    prompt_absent,
+                    msg=(
+                        "ADR-0006 S8 Empty A: Generate continues with Have in the "
+                        f"write input ({kind})"
+                    ),
+                )
+                self.assertNotIn(INVENTED_CV_WORDING, prompt_absent)
+                self.assertNotIn(OCR_CV_WORDING, prompt_absent)
+                self.assertNotIn(INVENTED_CV_WORDING, result_absent["draft"])
+                self.assertNotIn(OCR_CV_WORDING, result_absent["draft"])
+                # Soft note that CV was skipped is allowed for PDF skip and is not
+                # required for plain text (or missing path) — continue must succeed
+                # without requiring a soft note.
+                soft_note_absent = " ".join(
+                    str(result_absent.get(key) or "")
+                    for key in ("soft_note", "note", "status", "fit_note", "message")
+                )
+                del soft_note_absent
+                bp.accept_block(SI_BLOCK, profile, result_absent["draft"])
+                self.assertEqual(
+                    bp.load_block_text(SI_BLOCK, profile),
+                    result_absent["draft"],
+                    msg=(
+                        "ADR-0006 S8 Empty A: accept-ready draft may be saved "
+                        f"({kind})"
+                    ),
+                )
+                self.assertNotIn(
+                    INVENTED_CV_WORDING, bp.load_block_text(SI_BLOCK, profile)
+                )
+                self.assertNotIn(OCR_CV_WORDING, bp.load_block_text(SI_BLOCK, profile))
+
+                # Present committed + date D — Update continues with prior + Have.
+                d = date(2026, 5, 10)
+                prior = f"Prior committed self-introduction S8 {kind}"
+                _write(self.portrait_path, prior)
+                bp.set_last_generated_day(SI_BLOCK, profile, d)
+                llm_update = _mock_llm(f"{prior} plus Have update.")
+                try:
+                    result_present = bp.prepare_update(
+                        SI_BLOCK, self.db_path, profile, llm_update
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    self.fail(
+                        "ADR-0006 S8 Empty A: Update must continue with prior + Have "
+                        f"when CV is empty/missing/unusable ({kind}) (got {exc!r})"
+                    )
+                prompt_present = self._prompt(llm_update)
+                self.assertFalse(
+                    _cv_section_from_prompt(prompt_present).strip(),
+                    msg=(
+                        "ADR-0006 S8 Empty A: Update CV slice omitted/empty "
+                        f"({kind})"
+                    ),
+                )
+                self.assertIn(prior, prompt_present)
+                self.assertIn(HAVE_USABLE_S8, prompt_present)
+                self.assertNotIn(INVENTED_CV_WORDING, prompt_present)
+                self.assertNotIn(OCR_CV_WORDING, prompt_present)
+                bp.accept_block(SI_BLOCK, profile, result_present["draft"])
+                self.assertEqual(
+                    bp.load_block_text(SI_BLOCK, profile),
+                    result_present["draft"],
+                    msg=(
+                        "ADR-0006 S8 Empty A: accept-ready Update draft may be saved "
+                        f"({kind})"
+                    ),
+                )
+                # Soft note allowed for PDF skip; not required for plain text.
+                soft_note = " ".join(
+                    str(result_present.get(key) or "")
+                    for key in ("soft_note", "note", "status", "fit_note", "message")
+                )
+                del soft_note
+
+    def test_adr0006_s8_empty_b_existing_pdf_tooling_missing_continues_with_cue(self):
+        """ADR-0006 S8 Empty B: existing PDF + tooling missing + Have → omit CV; continue; cue."""
+        bp = _bootstrap()
+        usable_draft = f"I work with {HAVE_USABLE_S8} after PDF tooling gap."
+        self.cv_path = os.path.join(self.tmpdir, "existing_tooling_gap.pdf")
+        _write_bytes(self.cv_path, _minimal_pdf_with_text_layer(PDF_CV_PERSON_TEXT))
+        self.assertTrue(
+            os.path.isfile(self.cv_path),
+            msg="ADR-0006 S8 Empty B: fixture must be an existing PDF file",
+        )
+        profile = self._profile_s8(have=[HAVE_USABLE_S8, "python"])
+        self.assertEqual(bp.load_block_text(SI_BLOCK, profile), "")
+        self.assertIsNone(bp.last_generated_day(SI_BLOCK, profile))
+
+        llm = _mock_llm(usable_draft)
+        with _missing_pdf_tooling():
+            try:
+                result = bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
+            except Exception as exc:  # noqa: BLE001 — Then: continue, not refuse
+                self.fail(
+                    "ADR-0006 S8 Empty B: Generate must continue with usable Have "
+                    f"when expected PDF tooling is missing for an existing PDF "
+                    f"(got {exc!r})"
+                )
+
+        prompt = self._prompt(llm)
+        self.assertFalse(
+            _cv_section_from_prompt(prompt).strip(),
+            msg="ADR-0006 S8 Empty B: CV must be omitted when PDF tooling is missing",
+        )
+        self.assertIn(
+            HAVE_USABLE_S8,
+            prompt,
+            msg="ADR-0006 S8 Empty B: continue with Have in the write input",
+        )
+        self.assertNotIn(INVENTED_CV_WORDING, prompt)
+        self.assertNotIn(OCR_CV_WORDING, prompt)
+        self.assertNotIn(PDF_CV_PERSON_TEXT, prompt)
+        self.assertNotIn(INVENTED_CV_WORDING, result["draft"])
+        self.assertNotIn(OCR_CV_WORDING, result["draft"])
+
+        block_msg = _s8_block_message(result)
+        shared = _s8_shared_status(bp, profile)
+        self.assertTrue(
+            _has_pdf_tooling_missing_cue(block_msg)
+            or _has_pdf_tooling_missing_cue(shared),
+            msg=(
+                "ADR-0006 S8 Empty B: after Generate returns, block message or "
+                "shared status must contain that PDF tooling is missing "
+                f"(block_msg={block_msg!r}, shared={shared!r})"
+            ),
+        )
+
+        # Accept not required for the cue; draft may still be saved.
+        bp.accept_block(SI_BLOCK, profile, result["draft"])
+        self.assertEqual(
+            bp.load_block_text(SI_BLOCK, profile),
+            result["draft"],
+            msg="ADR-0006 S8 Empty B: accept-ready draft may still be saved",
+        )
+        self.assertNotIn(INVENTED_CV_WORDING, bp.load_block_text(SI_BLOCK, profile))
+        self.assertNotIn(OCR_CV_WORDING, bp.load_block_text(SI_BLOCK, profile))
+
+        # Update path: prior + Have; cue still required after return.
+        d = date(2026, 5, 10)
+        prior = "Prior committed self-introduction S8 Empty B"
+        _write(self.portrait_path, prior)
+        bp.set_last_generated_day(SI_BLOCK, profile, d)
+        llm_update = _mock_llm(f"{prior} plus Have after tooling gap.")
+        with _missing_pdf_tooling():
+            try:
+                result_update = bp.prepare_update(
+                    SI_BLOCK, self.db_path, profile, llm_update
+                )
+            except Exception as exc:  # noqa: BLE001
+                self.fail(
+                    "ADR-0006 S8 Empty B: Update must continue with prior + Have "
+                    f"when PDF tooling is missing (got {exc!r})"
+                )
+        prompt_update = self._prompt(llm_update)
+        self.assertFalse(_cv_section_from_prompt(prompt_update).strip())
+        self.assertIn(prior, prompt_update)
+        self.assertIn(HAVE_USABLE_S8, prompt_update)
+        self.assertNotIn(INVENTED_CV_WORDING, prompt_update)
+        self.assertNotIn(OCR_CV_WORDING, prompt_update)
+        block_msg_u = _s8_block_message(result_update)
+        shared_u = _s8_shared_status(bp, profile)
+        self.assertTrue(
+            _has_pdf_tooling_missing_cue(block_msg_u)
+            or _has_pdf_tooling_missing_cue(shared_u),
+            msg=(
+                "ADR-0006 S8 Empty B: after Update returns, block message or "
+                "shared status must contain that PDF tooling is missing "
+                f"(block_msg={block_msg_u!r}, shared={shared_u!r})"
+            ),
+        )
+        bp.accept_block(SI_BLOCK, profile, result_update["draft"])
+        self.assertEqual(
+            bp.load_block_text(SI_BLOCK, profile),
+            result_update["draft"],
+            msg="ADR-0006 S8 Empty B: accept-ready Update draft may still be saved",
+        )
+
+    def test_adr0006_s8_empty_b_portrait_api_operator_sees_soft_note_in_status(
+        self,
+    ):
+        """ADR-0006 S8 Empty B: after Generate/Update, shared `.block-status` shows PDF tooling cue.
+
+        Operator surface is dashboard shared `.block-status`: JS must assign soft_note
+        into that text (alone or with Review draft). Raw API JSON soft_note alone
+        must not satisfy the Then. Failure-path errors are out of scope here.
+        """
+        bp = _bootstrap()
+        usable_draft = f"I work with {HAVE_USABLE_S8} after PDF tooling gap via API."
+        self.cv_path = os.path.join(self.tmpdir, "existing_tooling_gap_api.pdf")
+        _write_bytes(self.cv_path, _minimal_pdf_with_text_layer(PDF_CV_PERSON_TEXT))
+        self.assertTrue(
+            os.path.isfile(self.cv_path),
+            msg="ADR-0006 S8 Empty B: fixture must be an existing PDF file",
+        )
+        profile = self._profile_s8(have=[HAVE_USABLE_S8, "python"])
+        client = _create_portrait_api_client(self.tmpdir, profile, self.db_path)
+        page_html = _render_portrait_page(self.tmpdir, profile)
+
+        with (
+            _missing_pdf_tooling(),
+            patch("spejder.server.routers.portrait.LocalLLM") as mock_llm_cls,
+        ):
+            mock_llm_cls.return_value.generate.return_value = usable_draft
+            response = client.post(
+                "/api/portrait/generate",
+                json={"block_id": SI_BLOCK},
+            )
+        self.assertEqual(
+            response.status_code,
+            200,
+            msg=(
+                "ADR-0006 S8 Empty B: Portrait Generate must continue with Have "
+                f"when PDF tooling is missing (status={response.status_code}, "
+                f"body={response.text!r})"
+            ),
+        )
+        payload = response.json()
+        self.assertTrue(payload.get("ok"), msg=f"payload={payload!r}")
+        self.assertTrue(
+            str(payload.get("draft") or "").strip(),
+            msg="ADR-0006 S8 Empty B: accept-ready draft may still be saved",
+        )
+        self.assertNotIn(INVENTED_CV_WORDING, str(payload.get("draft") or ""))
+        self.assertNotIn(OCR_CV_WORDING, str(payload.get("draft") or ""))
+
+        block_status = _dashboard_block_status_after_prepare(payload, page_html)
+        self.assertTrue(
+            _has_pdf_tooling_missing_cue(block_status),
+            msg=(
+                "ADR-0006 S8 Empty B: after Generate returns via the dashboard "
+                "path, shared .block-status must contain that PDF tooling is "
+                "missing (soft_note alone on the API JSON is not enough; JS must "
+                "put soft_note into .block-status, alone or with Review draft) "
+                f"(block_status={block_status!r}, "
+                f"api_soft_note={payload.get('soft_note')!r}, "
+                f"js_assigns_soft_note="
+                f"{_js_assigns_soft_note_to_block_status(page_html)})"
+            ),
+        )
+
+        # Update path: prior + Have; same .block-status Then after return.
+        d = date(2026, 5, 10)
+        prior = "Prior committed self-introduction S8 Empty B API"
+        _write(self.portrait_path, prior)
+        bp.set_last_generated_day(SI_BLOCK, profile, d)
+        update_draft = f"{prior} plus Have after tooling gap via API."
+        with (
+            _missing_pdf_tooling(),
+            patch("spejder.server.routers.portrait.LocalLLM") as mock_llm_cls,
+        ):
+            mock_llm_cls.return_value.generate.return_value = update_draft
+            response_u = client.post(
+                "/api/portrait/update",
+                json={"block_id": SI_BLOCK},
+            )
+        self.assertEqual(
+            response_u.status_code,
+            200,
+            msg=(
+                "ADR-0006 S8 Empty B: Portrait Update must continue with prior + Have "
+                f"when PDF tooling is missing (status={response_u.status_code}, "
+                f"body={response_u.text!r})"
+            ),
+        )
+        payload_u = response_u.json()
+        self.assertTrue(payload_u.get("ok"), msg=f"payload={payload_u!r}")
+        block_status_u = _dashboard_block_status_after_prepare(payload_u, page_html)
+        self.assertTrue(
+            _has_pdf_tooling_missing_cue(block_status_u),
+            msg=(
+                "ADR-0006 S8 Empty B: after Update returns via the dashboard "
+                "path, shared .block-status must contain that PDF tooling is "
+                "missing (soft_note alone on the API JSON is not enough; JS must "
+                "put soft_note into .block-status, alone or with Review draft) "
+                f"(block_status={block_status_u!r}, "
+                f"api_soft_note={payload_u.get('soft_note')!r}, "
+                f"js_assigns_soft_note="
+                f"{_js_assigns_soft_note_to_block_status(page_html)})"
+            ),
+        )
+
+    def test_adr0006_s8_conflict_have_absent_pdf_path_tooling_missing_no_cue(self):
+        """ADR-0006 S8 Conflict (Have): absent-.pdf path + tooling missing + Have → continue; no cue."""
+        bp = _bootstrap()
+        usable_draft = f"I work with {HAVE_USABLE_S8} without a PDF path."
+        for kind in ("absent_path", "non_file"):
+            with self.subTest(kind=kind):
+                kind_dir = os.path.join(self.tmpdir, f"s8_conflict_have_{kind}")
+                os.makedirs(kind_dir, exist_ok=True)
+                self.portrait_path = os.path.join(kind_dir, "portrait.txt")
+                if kind == "absent_path":
+                    self.cv_path = os.path.join(
+                        kind_dir, "missing", "no_such_cv.pdf"
+                    )
+                    self.assertFalse(os.path.exists(self.cv_path))
+                else:
+                    # Non-file whose path string looks like a PDF.
+                    self.cv_path = os.path.join(kind_dir, "directory_not_file.pdf")
+                    os.makedirs(self.cv_path, exist_ok=True)
+                    self.assertTrue(os.path.isdir(self.cv_path))
+                    self.assertFalse(os.path.isfile(self.cv_path))
+
+                profile = self._profile_s8(have=[HAVE_USABLE_S8, "python"])
+                llm = _mock_llm(usable_draft)
+                with _missing_pdf_tooling():
+                    try:
+                        result = bp.prepare_generate(
+                            SI_BLOCK, self.db_path, profile, llm
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        self.fail(
+                            "ADR-0006 S8 Conflict (Have): Generate must continue "
+                            f"with usable Have for absent/non-file .pdf path "
+                            f"({kind}) (got {exc!r})"
+                        )
+                prompt = self._prompt(llm)
+                self.assertFalse(
+                    _cv_section_from_prompt(prompt).strip(),
+                    msg=(
+                        "ADR-0006 S8 Conflict (Have): CV omitted for absent/non-file "
+                        f".pdf path ({kind})"
+                    ),
+                )
+                self.assertIn(HAVE_USABLE_S8, prompt)
+                self.assertNotIn(INVENTED_CV_WORDING, prompt)
+                self.assertNotIn(OCR_CV_WORDING, prompt)
+                self.assertNotIn(INVENTED_CV_WORDING, result["draft"])
+                self.assertNotIn(OCR_CV_WORDING, result["draft"])
+
+                block_msg = _s8_block_message(result)
+                shared = _s8_shared_status(bp, profile)
+                self.assertFalse(
+                    _has_pdf_tooling_missing_cue(block_msg),
+                    msg=(
+                        "ADR-0006 S8 Conflict (Have): block message must not contain "
+                        f"that PDF tooling is missing ({kind}) "
+                        f"(block_msg={block_msg!r})"
+                    ),
+                )
+                self.assertFalse(
+                    _has_pdf_tooling_missing_cue(shared),
+                    msg=(
+                        "ADR-0006 S8 Conflict (Have): shared status must not contain "
+                        f"that PDF tooling is missing ({kind}) "
+                        f"(shared={shared!r})"
+                    ),
+                )
+                bp.accept_block(SI_BLOCK, profile, result["draft"])
+                self.assertEqual(
+                    bp.load_block_text(SI_BLOCK, profile),
+                    result["draft"],
+                    msg=(
+                        "ADR-0006 S8 Conflict (Have): accept-ready draft may be saved "
+                        f"({kind})"
+                    ),
+                )
+                self.assertNotIn(
+                    INVENTED_CV_WORDING, bp.load_block_text(SI_BLOCK, profile)
+                )
+                self.assertNotIn(OCR_CV_WORDING, bp.load_block_text(SI_BLOCK, profile))
+
+                # Update under the same Given: prior + Have; no tooling-missing cue.
+                d = date(2026, 5, 10)
+                prior = f"Prior committed self-introduction S8 Conflict Have {kind}"
+                _write(self.portrait_path, prior)
+                bp.set_last_generated_day(SI_BLOCK, profile, d)
+                llm_update = _mock_llm(f"{prior} plus Have without PDF path.")
+                with _missing_pdf_tooling():
+                    try:
+                        result_update = bp.prepare_update(
+                            SI_BLOCK, self.db_path, profile, llm_update
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        self.fail(
+                            "ADR-0006 S8 Conflict (Have): Update must continue with "
+                            f"prior + Have for absent/non-file .pdf path ({kind}) "
+                            f"(got {exc!r})"
+                        )
+                prompt_update = self._prompt(llm_update)
+                self.assertFalse(
+                    _cv_section_from_prompt(prompt_update).strip(),
+                    msg=(
+                        "ADR-0006 S8 Conflict (Have): Update CV omitted for "
+                        f"absent/non-file .pdf path ({kind})"
+                    ),
+                )
+                self.assertIn(prior, prompt_update)
+                self.assertIn(HAVE_USABLE_S8, prompt_update)
+                self.assertNotIn(INVENTED_CV_WORDING, prompt_update)
+                self.assertNotIn(OCR_CV_WORDING, prompt_update)
+                self.assertNotIn(INVENTED_CV_WORDING, result_update["draft"])
+                self.assertNotIn(OCR_CV_WORDING, result_update["draft"])
+
+                block_msg_u = _s8_block_message(result_update)
+                shared_u = _s8_shared_status(bp, profile)
+                self.assertFalse(
+                    _has_pdf_tooling_missing_cue(block_msg_u),
+                    msg=(
+                        "ADR-0006 S8 Conflict (Have): after Update returns, block "
+                        "message must not contain that PDF tooling is missing "
+                        f"({kind}) (block_msg={block_msg_u!r})"
+                    ),
+                )
+                self.assertFalse(
+                    _has_pdf_tooling_missing_cue(shared_u),
+                    msg=(
+                        "ADR-0006 S8 Conflict (Have): after Update returns, shared "
+                        "status must not contain that PDF tooling is missing "
+                        f"({kind}) (shared={shared_u!r})"
+                    ),
+                )
+                bp.accept_block(SI_BLOCK, profile, result_update["draft"])
+                self.assertEqual(
+                    bp.load_block_text(SI_BLOCK, profile),
+                    result_update["draft"],
+                    msg=(
+                        "ADR-0006 S8 Conflict (Have): accept-ready Update draft may "
+                        f"be saved ({kind})"
+                    ),
+                )
+
+    def test_adr0006_s8_conflict_no_have_absent_pdf_path_tooling_missing_no_cue(self):
+        """ADR-0006 S8 Conflict (no Have): absent-.pdf path + tooling missing + no Have → refuse; no cue."""
+        bp = _bootstrap()
+        for kind in ("absent_path", "non_file"):
+            with self.subTest(kind=kind):
+                kind_dir = os.path.join(self.tmpdir, f"s8_conflict_nohave_{kind}")
+                os.makedirs(kind_dir, exist_ok=True)
+                self.portrait_path = os.path.join(kind_dir, "portrait.txt")
+                if kind == "absent_path":
+                    self.cv_path = os.path.join(
+                        kind_dir, "missing", "no_such_cv.pdf"
+                    )
+                    self.assertFalse(os.path.exists(self.cv_path))
+                else:
+                    self.cv_path = os.path.join(kind_dir, "directory_not_file.pdf")
+                    os.makedirs(self.cv_path, exist_ok=True)
+                    self.assertTrue(os.path.isdir(self.cv_path))
+                    self.assertFalse(os.path.isfile(self.cv_path))
+
+                profile_absent = self._profile_s8(have=[])
+                self.assertEqual(bp.load_block_text(SI_BLOCK, profile_absent), "")
+                self.assertIsNone(bp.last_generated_day(SI_BLOCK, profile_absent))
+                llm = _mock_llm("Should not persist")
+                with _missing_pdf_tooling():
+                    with self.assertRaises(Exception) as ctx_absent:
+                        bp.prepare_generate(
+                            SI_BLOCK, self.db_path, profile_absent, llm
+                        )
+                self.assertEqual(bp.load_block_text(SI_BLOCK, profile_absent), "")
+                self.assertIsNone(bp.last_generated_day(SI_BLOCK, profile_absent))
+                err_absent = str(ctx_absent.exception)
+                self.assertTrue(
+                    err_absent.strip(),
+                    msg=(
+                        "ADR-0006 S8 Conflict (no Have): clear block error must be "
+                        f"shown ({kind})"
+                    ),
+                )
+                self.assertFalse(
+                    _has_pdf_tooling_missing_cue(err_absent),
+                    msg=(
+                        "ADR-0006 S8 Conflict (no Have): block error must not contain "
+                        f"that PDF tooling is missing ({kind}) "
+                        f"(err={err_absent!r})"
+                    ),
+                )
+                self.assertNotIn(INVENTED_CV_WORDING, err_absent)
+                self.assertNotIn(OCR_CV_WORDING, err_absent)
+
+                d = date(2026, 5, 10)
+                profile_present = self._profile_s8(have=["", "  "])
+                committed = f"Committed SI before conflict-no-Have refuse {kind}"
+                _write(self.portrait_path, committed)
+                bp.set_last_generated_day(SI_BLOCK, profile_present, d)
+                llm_update = _mock_llm("Should not persist on update")
+                with _missing_pdf_tooling():
+                    with self.assertRaises(Exception) as ctx_present:
+                        bp.prepare_update(
+                            SI_BLOCK, self.db_path, profile_present, llm_update
+                        )
+                self.assertEqual(
+                    bp.load_block_text(SI_BLOCK, profile_present),
+                    committed,
+                    msg=(
+                        "ADR-0006 S8 Conflict (no Have): committed Self-introduction "
+                        f"text unchanged on refuse ({kind})"
+                    ),
+                )
+                self.assertEqual(
+                    bp.last_generated_day(SI_BLOCK, profile_present),
+                    d,
+                    msg=(
+                        "ADR-0006 S8 Conflict (no Have): last-generated date "
+                        f"unchanged on refuse ({kind})"
+                    ),
+                )
+                err_present = str(ctx_present.exception)
+                self.assertTrue(err_present.strip())
+                self.assertFalse(
+                    _has_pdf_tooling_missing_cue(err_present),
+                    msg=(
+                        "ADR-0006 S8 Conflict (no Have): block error must not contain "
+                        f"that PDF tooling is missing ({kind}) "
+                        f"(err={err_present!r})"
+                    ),
+                )
+                self.assertNotIn(INVENTED_CV_WORDING, err_present)
+                self.assertNotIn(OCR_CV_WORDING, err_present)
+
+    def test_adr0006_s8_failure_a_unusable_cv_no_have_refuses(self):
+        """ADR-0006 S8 Failure A: any empty/missing/unusable CV + no Have → refuse; text/date unchanged."""
+        # Same Then for empty PDF / empty plain text / missing path (shared row).
+        bp = _bootstrap()
+        for kind in ("empty_pdf", "empty_txt", "missing_path"):
+            with self.subTest(kind=kind):
+                kind_dir = os.path.join(self.tmpdir, f"s8_fail_a_{kind}")
+                os.makedirs(kind_dir, exist_ok=True)
+                self.portrait_path = os.path.join(kind_dir, "portrait.txt")
+                self._point_cv_at_unusable(kind)
+
+                # Absent committed + absent date
+                profile_absent = self._profile_s8(have=[])
+                self.assertEqual(bp.load_block_text(SI_BLOCK, profile_absent), "")
+                self.assertIsNone(bp.last_generated_day(SI_BLOCK, profile_absent))
+                llm = _mock_llm("Should not persist")
+                with self.assertRaises(Exception) as ctx_absent:
+                    bp.prepare_generate(SI_BLOCK, self.db_path, profile_absent, llm)
+                self.assertEqual(bp.load_block_text(SI_BLOCK, profile_absent), "")
+                self.assertIsNone(bp.last_generated_day(SI_BLOCK, profile_absent))
+                err_absent = str(ctx_absent.exception)
+                self.assertTrue(
+                    err_absent.strip(),
+                    msg=(
+                        "ADR-0006 S8 Failure A: clear block error must be shown "
+                        f"({kind})"
+                    ),
+                )
+                self.assertNotIn(INVENTED_CV_WORDING, err_absent)
+                self.assertNotIn(OCR_CV_WORDING, err_absent)
+                self.assertNotEqual(
+                    bp.load_block_text(SI_BLOCK, profile_absent), INVENTED_CV_WORDING
+                )
+                self.assertNotIn(
+                    OCR_CV_WORDING, bp.load_block_text(SI_BLOCK, profile_absent)
+                )
+
+                # Present committed + date D
+                d = date(2026, 5, 10)
+                profile_present = self._profile_s8(have=["", "  "])  # no usable Have
+                committed = f"Committed SI before unusable-CV refuse {kind}"
+                _write(self.portrait_path, committed)
+                bp.set_last_generated_day(SI_BLOCK, profile_present, d)
+                llm_update = _mock_llm("Should not persist on update")
+                with self.assertRaises(Exception) as ctx_present:
+                    bp.prepare_update(
+                        SI_BLOCK, self.db_path, profile_present, llm_update
+                    )
+                self.assertEqual(
+                    bp.load_block_text(SI_BLOCK, profile_present),
+                    committed,
+                    msg=(
+                        "ADR-0006 S8 Failure A: committed Self-introduction text "
+                        f"unchanged on refuse ({kind})"
+                    ),
+                )
+                self.assertEqual(
+                    bp.last_generated_day(SI_BLOCK, profile_present),
+                    d,
+                    msg=(
+                        "ADR-0006 S8 Failure A: last-generated date unchanged on "
+                        f"refuse ({kind})"
+                    ),
+                )
+                err_present = str(ctx_present.exception)
+                self.assertTrue(
+                    err_present.strip(),
+                    msg=(
+                        "ADR-0006 S8 Failure A: clear block error must be shown "
+                        f"({kind})"
+                    ),
+                )
+                self.assertNotIn(INVENTED_CV_WORDING, err_present)
+                self.assertNotIn(OCR_CV_WORDING, err_present)
+                self.assertNotIn(
+                    INVENTED_CV_WORDING,
+                    bp.load_block_text(SI_BLOCK, profile_present),
+                )
+                self.assertNotIn(
+                    OCR_CV_WORDING, bp.load_block_text(SI_BLOCK, profile_present)
+                )
+
+    def test_adr0006_s8_failure_b_existing_pdf_tooling_missing_no_have_refuses(self):
+        """ADR-0006 S8 Failure B: existing PDF + tooling missing + no Have → refuse with cue."""
+        bp = _bootstrap()
+        self.cv_path = os.path.join(self.tmpdir, "existing_tooling_gap_fail.pdf")
+        _write_bytes(self.cv_path, _minimal_pdf_with_text_layer(PDF_CV_PERSON_TEXT))
+        self.assertTrue(
+            os.path.isfile(self.cv_path),
+            msg="ADR-0006 S8 Failure B: fixture must be an existing PDF file",
+        )
+
+        # Absent committed + absent date
+        profile_absent = self._profile_s8(have=[])
+        self.assertEqual(bp.load_block_text(SI_BLOCK, profile_absent), "")
+        self.assertIsNone(bp.last_generated_day(SI_BLOCK, profile_absent))
+        llm = _mock_llm("Should not persist")
+        with _missing_pdf_tooling():
+            with self.assertRaises(Exception) as ctx_absent:
+                bp.prepare_generate(SI_BLOCK, self.db_path, profile_absent, llm)
+        self.assertEqual(bp.load_block_text(SI_BLOCK, profile_absent), "")
+        self.assertIsNone(bp.last_generated_day(SI_BLOCK, profile_absent))
+        err_absent = str(ctx_absent.exception)
+        self.assertTrue(
+            err_absent.strip(),
+            msg="ADR-0006 S8 Failure B: clear block error must be shown",
+        )
+        self.assertTrue(
+            _has_pdf_tooling_missing_cue(err_absent),
+            msg=(
+                "ADR-0006 S8 Failure B: block error text must contain that PDF "
+                f"tooling is missing (err={err_absent!r})"
+            ),
+        )
+        self.assertNotIn(INVENTED_CV_WORDING, err_absent)
+        self.assertNotIn(OCR_CV_WORDING, err_absent)
+        self.assertNotEqual(
+            bp.load_block_text(SI_BLOCK, profile_absent), INVENTED_CV_WORDING
+        )
+        self.assertNotIn(OCR_CV_WORDING, bp.load_block_text(SI_BLOCK, profile_absent))
+
+        # Present committed + date D
+        d = date(2026, 5, 10)
+        profile_present = self._profile_s8(have=["", "  "])
+        committed = "Committed SI before PDF-tooling-missing refuse"
+        _write(self.portrait_path, committed)
+        bp.set_last_generated_day(SI_BLOCK, profile_present, d)
+        llm_update = _mock_llm("Should not persist on update")
+        with _missing_pdf_tooling():
+            with self.assertRaises(Exception) as ctx_present:
+                bp.prepare_update(
+                    SI_BLOCK, self.db_path, profile_present, llm_update
+                )
+        self.assertEqual(
+            bp.load_block_text(SI_BLOCK, profile_present),
+            committed,
+            msg=(
+                "ADR-0006 S8 Failure B: committed Self-introduction text unchanged "
+                "on refuse"
+            ),
+        )
+        self.assertEqual(
+            bp.last_generated_day(SI_BLOCK, profile_present),
+            d,
+            msg="ADR-0006 S8 Failure B: last-generated date unchanged on refuse",
+        )
+        err_present = str(ctx_present.exception)
+        self.assertTrue(err_present.strip())
+        self.assertTrue(
+            _has_pdf_tooling_missing_cue(err_present),
+            msg=(
+                "ADR-0006 S8 Failure B: block error text must contain that PDF "
+                f"tooling is missing (err={err_present!r})"
+            ),
+        )
+        self.assertNotIn(INVENTED_CV_WORDING, err_present)
+        self.assertNotIn(OCR_CV_WORDING, err_present)
+        self.assertNotIn(
+            INVENTED_CV_WORDING, bp.load_block_text(SI_BLOCK, profile_present)
+        )
+        self.assertNotIn(OCR_CV_WORDING, bp.load_block_text(SI_BLOCK, profile_present))
 
 
 if __name__ == "__main__":

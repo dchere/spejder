@@ -33,7 +33,7 @@ Replaces the old dictionary-based profile system (`FALLBACK_DEFAULT_PROFILE`). A
 - Legacy `skill_extraction_antipatterns` and `skill_antipattern_*` keys are dropped on load
 
 **Portrait profile fields:**
-- `default_cv_path` — CV file or folder for portrait generation (default `./CV`)
+- `default_cv_path` — CV file or folder for portrait / Self-introduction corpus (default `./CV`). Plain-text reading is unchanged. A `.pdf` at this location supplies the same CV corpus slice via its extractable text layer ([ADR-0006](docs/adr/0006-self-introduction-and-reflection.md) S8).
 - `default_portrait_path` — committed portrait text file (default `./portrait.txt`)
 - `portrait_max_tokens` — LLM output budget for portrait regeneration (default `1200`)
 

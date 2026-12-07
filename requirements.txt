@@ -12,3 +12,4 @@ jinja2
 fastapi[all]
 pydantic
 urllib3<2
+pypdf

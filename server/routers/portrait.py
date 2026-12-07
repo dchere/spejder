@@ -152,13 +152,17 @@ def _run_block_action(runtime: ServerRuntime, block_id: str, mode: str):
         f"API: {block_id} {mode} draft generated "
         f"(chars={len(result.get('draft') or '')})"
     )
-    return {
+    payload = {
         "ok": True,
         "draft": result.get("draft", ""),
         "committed": result.get("committed", ""),
         "diff_html": result.get("diff_html", ""),
         "block_id": block_id,
     }
+    soft_note = (result.get("soft_note") or "").strip()
+    if soft_note:
+        payload["soft_note"] = soft_note
+    return payload
 
 
 @router.post("/api/portrait/update")

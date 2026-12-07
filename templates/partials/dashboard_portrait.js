@@ -33,6 +33,7 @@
                     bootstrapBlockState[blockId] = {
                         committed: editor ? editor.value : '',
                         draftPending: false,
+                        softNote: '',
                     };
                 }
                 return bootstrapBlockState[blockId];
@@ -60,9 +61,13 @@
                     const state = _blockState(id);
                     if (!editor || !status) return;
                     if (state.draftPending) {
-                        status.textContent = 'Review draft — edit if needed, then Save';
+                        const soft_note = (state.softNote || '').trim();
+                        const review = 'Review draft — edit if needed, then Save';
+                        status.textContent = soft_note ? `${soft_note} ${review}` : review;
                     } else if (editor.value !== state.committed) {
                         status.textContent = 'Unsaved edits';
+                    } else if ((state.softNote || '').trim()) {
+                        status.textContent = state.softNote.trim();
                     } else {
                         status.textContent = state.committed.trim() ? 'Saved' : '';
                     }
@@ -227,6 +232,7 @@
                         const accepted = Boolean(state.draftPending);
                         state.committed = data.text || editor.value;
                         state.draftPending = false;
+                        state.softNote = '';
                         if (diffWrap) diffWrap.classList.add('hidden');
                         if (diff) diff.innerHTML = '';
                         if (status) status.textContent = 'Saved';
@@ -244,12 +250,16 @@
                         }
                     } else {
                         const draft = data.draft || '';
+                        const soft_note = (data.soft_note || '').trim();
+                        state.softNote = soft_note;
                         editor.value = draft;
                         // Accept-ready only when a real draft arrived (ADR-0008:
                         // insufficient/skip must not set draftPending on empty).
                         state.draftPending = Boolean(draft.trim());
                         if (!state.draftPending && status) {
-                            status.textContent = data.error
+                            // soft_note alone when prepare continued without an accept-ready draft
+                            status.textContent = soft_note
+                                || data.error
                                 || 'Insufficient corpus — nothing to accept';
                         }
                         if (diff && diffWrap) {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import time
 from datetime import date, datetime, timezone
@@ -570,8 +571,56 @@ def _prepare_self_introduction(
     soft_note = ""
     if had_letters_before_prep and not accents:
         soft_note = "Letter accents were skipped after prep; continuing on CV and Have."
-    cv_text = _cv_text(profile)
+    cv_path = cv_file_path(profile)
+    # ADR-0006 S8 Empty B: ImportError from missing PDF tooling on an existing
+    # .pdf is a distinct failure-to-read (not silent empty). Omit CV; same Have
+    # gate as Empty A. Absent/non-file .pdf never reaches extract → Empty A.
+    pdf_tooling_missing = False
+    try:
+        cv_text = _cv_text(profile)
+    except ImportError:
+        if os.path.isfile(cv_path) and cv_path.lower().endswith(".pdf"):
+            pdf_tooling_missing = True
+            cv_text = ""
+        else:
+            raise
     have = _skills_have(profile)
+    # ADR-0006 S8 Empty / Failure: empty, missing, or unusable CV of any kind
+    # (PDF with no text layer, empty plain text, missing path, tooling gap, etc.).
+    # Usable Have → omit CV and continue (soft note allowed for .pdf). No Have →
+    # refuse; do not invent CV wording and do not run OCR.
+    if not cv_text.strip():
+        if not have:
+            # ADR-0006 S8 Failure B: existing .pdf + missing tooling → refuse with
+            # tooling cue (Failure A keeps the generic empty/unusable wording).
+            if pdf_tooling_missing:
+                raise SelfIntroductionPrepareError(
+                    _self_introduction_hard_fail_message(
+                        mode,
+                        "PDF tooling is missing and there are no Have skills "
+                        "to continue with",
+                    )
+                )
+            raise SelfIntroductionPrepareError(
+                _self_introduction_hard_fail_message(
+                    mode,
+                    "CV has no usable extractable text and there are no Have "
+                    "skills to continue with",
+                )
+            )
+        if pdf_tooling_missing:
+            soft_note = _join_soft_notes(
+                soft_note,
+                "CV was skipped (PDF tooling is missing); continuing on Have",
+            )
+        elif os.path.isfile(cv_path) and cv_path.lower().endswith(".pdf"):
+            # Empty A PDF soft note: only when an existing .pdf was read and
+            # returned empty (no usable text layer). Absent/non-file .pdf paths
+            # share Empty A continue-on-Have but must not claim a text-layer skip.
+            soft_note = _join_soft_notes(
+                soft_note,
+                "CV was skipped (no extractable text); continuing on Have",
+            )
     preserve = mode == "update"
     set_progress_phase("portrait", PHASE_FITTING_CONTEXT)
     accents, fit_note = fit_self_introduction_accents(
