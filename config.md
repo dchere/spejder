@@ -14,8 +14,9 @@ Defines the central configuration schema (`AppConfig`) using Pydantic. It provid
 Replaces the old dictionary-based profile system (`FALLBACK_DEFAULT_PROFILE`). All modules now pass around the formalized `AppConfig` object rather than a dictionary, eliminating `profile.get(...)` calls throughout the codebase.
 
 **Language / translation profile fields:**
-- `language_checker_model_path` — FastText lid model (shared for Danish and Ukrainian detection)
-- `language_translation_model_1/2/3` — MarianMT model directories for non-English source languages
+- `language_checker_model_path` — FastText lid model file (shared for Danish and Ukrainian detection). Profile live validity: empty or existing file (`optional_existing_file`); no suffix tighten. Open-as-model is use-time.
+- `default_model` — LLM weights file. Profile live validity: empty or existing file (`optional_existing_file`); no suffix tighten. Open-as-model is use-time.
+- `language_translation_model_1/2/3` — MarianMT model directories for non-English source languages. Profile live validity: empty or existing directory (`optional_existing_directory`); a file at the path is invalid. Usable model contents are a use-time / init concern ([ADR-0011](docs/adr/0011-profile-path-validity-ownership-and-cues.md)).
 - `language_translation_source_1/2/3` — FastText ISO 639-1 source language codes paired with each model slot (e.g. `da`, `uk`, `fr`)
 - Legacy `translation_model_path`, `danish_translation_model_path`, and `ukrainian_translation_model_path` migrate into slots 1–2 on load (Danish → slot 1, Ukrainian → slot 2; Ukrainian-only legacy profiles therefore use slot 2)
 

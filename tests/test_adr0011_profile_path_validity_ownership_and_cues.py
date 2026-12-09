@@ -303,7 +303,11 @@ class _Adr0011Case(unittest.TestCase):
 
 class Adr0011S1PathFieldCueTest(_Adr0011Case):
     def test_adr0011_s1_success_empty_or_valid_path_field_looks_normal(self):
-        """ADR-0011 S1 Success: empty-or-valid path after resolve → field normal."""
+        """ADR-0011 S1 Success: empty-or-valid path after resolve → field normal.
+
+        Field rules: inbox = existing dir; default_model empty OK; translation
+        model paths empty OK or existing directory (not a file).
+        """
         seams = _require_path_validity_seams()
         profile = self._valid_profile()
         # Relative form that Spejder resolves to the existing inbox directory.
@@ -312,12 +316,27 @@ class Adr0011S1PathFieldCueTest(_Adr0011Case):
             os.path.isdir(resolve_user_path(relative_inbox)),
             "fixture: resolved inbox must exist",
         )
+        translation_dir = os.path.join(self.tmpdir, "marian_model_dir")
+        os.makedirs(translation_dir, exist_ok=True)
+        # Relative form that Spejder resolves to that existing translation directory.
+        relative_translation = "./marian_model_dir"
+        self.assertTrue(
+            os.path.isdir(resolve_user_path(relative_translation)),
+            "fixture: resolved translation model path must be an existing directory",
+        )
         result = seams["check_profile_path_fields"](
             profile,
-            values={"default_inbox": relative_inbox, "default_model": ""},
+            values={
+                "default_inbox": relative_inbox,
+                "default_model": "",
+                "language_translation_model_1": "",
+                "language_translation_model_2": relative_translation,
+            },
         )
         inbox_entry = _field_entry(result, "default_inbox")
         model_entry = _field_entry(result, "default_model")
+        empty_translation = _field_entry(result, "language_translation_model_1")
+        dir_translation = _field_entry(result, "language_translation_model_2")
         _assert_field_normal(
             inbox_entry,
             msg=(
@@ -331,6 +350,21 @@ class Adr0011S1PathFieldCueTest(_Adr0011Case):
             msg=(
                 "ADR-0011 S1 Success: empty optional model path looks normal "
                 "(no red border, no reason, no green-on-valid)"
+            ),
+        )
+        _assert_field_normal(
+            empty_translation,
+            msg=(
+                "ADR-0011 S1 Success: empty translation model path looks normal "
+                "(no red border, no reason, no green-on-valid)"
+            ),
+        )
+        _assert_field_normal(
+            dir_translation,
+            msg=(
+                "ADR-0011 S1 Success: translation model path that is an existing "
+                "directory after Spejder resolution looks normal (that field’s rule; "
+                "no red border, no reason, no green-on-valid)"
             ),
         )
         self.assertFalse(
@@ -358,6 +392,96 @@ class Adr0011S1PathFieldCueTest(_Adr0011Case):
         self.assertTrue(
             bool(result.get("has_path_problems")),
             msg="ADR-0011 S1 Failure that matters: invalid path is a path-validity problem",
+        )
+        status = str(result.get("status_text") or "").strip()
+        self.assertTrue(
+            status,
+            msg=(
+                "ADR-0011 S1 Failure that matters: Profile status reflects "
+                "path-validity problems"
+            ),
+        )
+
+    def test_adr0011_s1_failure_translation_file_path_invalid_cue(self):
+        """ADR-0011 S1 Failure: translation path pointing at a file → invalid cue.
+
+        Translation model paths require an existing directory; a file is invalid
+        for that field’s rule after Spejder resolution.
+        """
+        seams = _require_path_validity_seams()
+        profile = self._valid_profile()
+        translation_file = os.path.join(self.tmpdir, "not_a_model_dir.bin")
+        _write(translation_file, "not a translation model directory")
+        self.assertTrue(
+            os.path.isfile(resolve_user_path(translation_file)),
+            "fixture: translation path must resolve to an existing file",
+        )
+        result = seams["check_profile_path_fields"](
+            profile,
+            values={"language_translation_model_1": translation_file},
+        )
+        entry = _field_entry(result, "language_translation_model_1")
+        _assert_field_invalid_cue(
+            entry,
+            msg=(
+                "ADR-0011 S1 Failure that matters: translation model path that points "
+                "at a file shows a red border and a short reason under the field "
+                "(invalid for that field’s rule after Spejder resolution)"
+            ),
+        )
+        self.assertTrue(
+            bool(result.get("has_path_problems")),
+            msg=(
+                "ADR-0011 S1 Failure that matters: translation path pointing at a "
+                "file is a path-validity problem"
+            ),
+        )
+        status = str(result.get("status_text") or "").strip()
+        self.assertTrue(
+            status,
+            msg=(
+                "ADR-0011 S1 Failure that matters: Profile status reflects "
+                "path-validity problems"
+            ),
+        )
+
+    def test_adr0011_s1_failure_file_model_paths_reject_directory(self):
+        """ADR-0011 S1 Failure: default_model / language_checker directory → invalid.
+
+        Those fields stay empty-or-existing-file; a directory is invalid for
+        that field’s rule after Spejder resolution.
+        """
+        seams = _require_path_validity_seams()
+        profile = self._valid_profile()
+        model_dir = os.path.join(self.tmpdir, "gguf_as_directory")
+        os.makedirs(model_dir, exist_ok=True)
+        self.assertTrue(
+            os.path.isdir(resolve_user_path(model_dir)),
+            "fixture: model path must resolve to an existing directory",
+        )
+        result = seams["check_profile_path_fields"](
+            profile,
+            values={
+                "default_model": model_dir,
+                "language_checker_model_path": model_dir,
+            },
+        )
+        for name in ("default_model", "language_checker_model_path"):
+            entry = _field_entry(result, name)
+            _assert_field_invalid_cue(
+                entry,
+                msg=(
+                    f"ADR-0011 S1 Failure that matters: {name} pointing at a "
+                    "directory shows a red border and a short reason under the "
+                    "field (file rule after Spejder resolution)"
+                ),
+            )
+        self.assertTrue(
+            bool(result.get("has_path_problems")),
+            msg=(
+                "ADR-0011 S1 Failure that matters: directory paths for file-rule "
+                "model fields are path-validity problems"
+            ),
         )
         status = str(result.get("status_text") or "").strip()
         self.assertTrue(

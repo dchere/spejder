@@ -23,9 +23,9 @@ PATH_FIELD_RULES: dict[str, str] = {
     "default_portrait_path": "creatable_file",
     "default_model": "optional_existing_file",
     "language_checker_model_path": "optional_existing_file",
-    "language_translation_model_1": "optional_existing_file",
-    "language_translation_model_2": "optional_existing_file",
-    "language_translation_model_3": "optional_existing_file",
+    "language_translation_model_1": "optional_existing_directory",
+    "language_translation_model_2": "optional_existing_directory",
+    "language_translation_model_3": "optional_existing_directory",
     "default_cv_path": "optional_cv_file",
 }
 
@@ -67,6 +67,16 @@ def check_resolved_path_rule(raw_value: Any, rule: str) -> dict[str, Any]:
         if os.path.isdir(resolved):
             return _invalid_entry("must be an existing file, not a directory")
         return _invalid_entry("file not found")
+
+    if rule == "optional_existing_directory":
+        if not text:
+            return _ok_entry()
+        resolved = resolve_user_path(text)
+        if os.path.isdir(resolved):
+            return _ok_entry()
+        if os.path.isfile(resolved):
+            return _invalid_entry("must be an existing directory, not a file")
+        return _invalid_entry("directory not found")
 
     if rule == "optional_cv_file":
         if not text:
@@ -265,14 +275,23 @@ PROFILE_FIELD_META: dict[str, dict[str, Any]] = {
     "language_checker_model_path": _field("language", "Language checker model path", "text"),
     "language_checker_threshold": _field("language", "Language checker threshold", "number"),
     "language_checker_min_letters": _field("language", "Language checker min letters", "number"),
-    "language_translation_model_1": _field("language", "Translation model 1 path", "text"),
+    "language_translation_model_1": _field(
+        "language", "Translation model 1 path", "text",
+        help="Existing MarianMT model directory (empty OK). A file path is invalid.",
+    ),
     "language_translation_source_1": _field(
         "language", "Translation source language 1", "text",
         help="ISO 639-1 code (e.g. da).",
     ),
-    "language_translation_model_2": _field("language", "Translation model 2 path", "text"),
+    "language_translation_model_2": _field(
+        "language", "Translation model 2 path", "text",
+        help="Existing MarianMT model directory (empty OK). A file path is invalid.",
+    ),
     "language_translation_source_2": _field("language", "Translation source language 2", "text"),
-    "language_translation_model_3": _field("language", "Translation model 3 path", "text"),
+    "language_translation_model_3": _field(
+        "language", "Translation model 3 path", "text",
+        help="Existing MarianMT model directory (empty OK). A file path is invalid.",
+    ),
     "language_translation_source_3": _field("language", "Translation source language 3", "text"),
     "skill_learning_max_positions": _field("skills", "Skill learning max positions", "number"),
     "skill_learning_min_occurrences": _field("skills", "Skill learning min occurrences", "number"),

@@ -11,6 +11,7 @@ Dashboard Profile panel: field metadata for every `AppConfig` field, GET payload
 
 **Path validity (ADR-0011):**
 - `check_profile_path_fields` / `profile_save_chrome` / `profile_session_startup` / `profile_path_readiness` / `profile_cv_for_use` / `skills_sync_from_cv_chrome` — Profile-owned seams after Spejder path resolve; invalid-only cues; Save disabled when dirty is false **or** path problems exist; startup `open_profile_first` when path problems exist
+- Live path rules (`PATH_FIELD_RULES` / `check_resolved_path_rule`): `default_model` and `language_checker_model_path` are `optional_existing_file` (empty OK; non-empty must be an existing file; directory invalid; no filename-suffix tighten). `language_translation_model_1/2/3` are `optional_existing_directory` (empty OK; non-empty must be an existing directory; file at path invalid). Whether a file opens as a model, or a folder’s contents are a usable MarianMT model, stays a use-time / init concern — not live validity.
 - `GET /api/profile` includes `path_validity`, `path_readiness`, `session_startup`, `save_chrome`, `skills_sync_from_cv`
 - `POST /api/profile/check-paths` — live leave/change re-check with optional draft `values` + `dirty`
 - `save_profile_updates` hard-blocks persist via `ProfilePathValidityError` when the merged profile still has path problems (known-bad paths are not written)

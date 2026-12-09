@@ -2,6 +2,8 @@
 
 Status: accepted
 
+Updated (in place, after user agreement): model path field rules split — translation model paths are empty-or-existing-directory; default model and language-checker model path stay empty-or-existing-file (no suffix tightening in Profile live validity).
+
 ## Problem
 
 On Profile, path fields are easy to mistype. Feedback comes late. The user types path text and should see whether it is correct for that field. Without a single owner of path validity, other panels re-check the disk on their own and can disagree with how Spejder resolves relative paths and home shortcuts.
@@ -32,7 +34,8 @@ Profile owns path validity so other panels do not re-check the disk. The user se
    - Report directory: creatable directory.
    - Career-alert artifacts directory: creatable directory.
    - Portrait path: creatable file — parent creatable; if something exists, it must be a file.
-   - Model paths (default and language models): empty is OK; if non-empty, must be an existing file. Whether a file opens as a model is a use-time concern later, not a live validity requirement.
+   - Default model and language-checker model path: empty is OK; if non-empty, must be an existing file. Whether a file opens as a model is a use-time concern later, not a live validity requirement. Live validity does not require a particular filename suffix.
+   - Translation model paths: empty is OK; if non-empty, must be an existing directory. Whether a folder’s contents are a usable translation model is a use-time / init concern later, not a live validity requirement (same spirit as file-open-as-model for file model paths). A non-empty path that points at a file is invalid for these fields.
    - CV: empty is OK, or an existing readable non-empty text or PDF file — not a folder.
 
 9. **Shared CV load is file-only.** A directory path is unusable for load. There is no merge-all corpus from a folder and no merged multi-file corpus. For a good CV file (existing readable non-empty text or PDF): the CV field looks normal; Skills sync-from-CV is enabled; Self-introduction Generate/Update includes that file’s CV text in the write input. For a directory CV: the field shows an invalid cue; Skills sync-from-CV stays disabled; Self-introduction Generate/Update omits the CV slice and continues when a usable Have exists, and refuses when Have is unusable — same omit-when-usable-Have / refuse-when-Have-unusable outcome as for an empty or otherwise unusable CV. No new Self-introduction rules beyond that. Prior product text that still describes a CV folder corpus is superseded when this ADR is accepted.
@@ -53,7 +56,7 @@ Profile owns path validity so other panels do not re-check the disk. The user se
 - Cues are invalid-only (red border + short reason; Profile status when problems); valid/empty look normal; no green-on-valid.
 - Startup with path-validity problems opens Profile first with status and cues; empty optional model paths alone do not force that or make the path-validity gate disable Save.
 - Save/status/startup path problems are path-validity only.
-- Field rules as listed in Decision (inbox directory; creatable db/portrait files; creatable report and artifacts dirs; models empty-or-existing-file; CV empty-or-readable non-empty text/PDF file).
+- Field rules as listed in Decision (inbox directory; creatable db/portrait files; creatable report and artifacts dirs; default and language-checker model paths empty-or-existing-file; translation model paths empty-or-existing-directory; CV empty-or-readable non-empty text/PDF file).
 - Shared CV load is file-only; a good CV file looks normal, enables Skills sync-from-CV, and is included as CV text in Self-introduction write input; a CV directory shows an invalid cue; Skills sync-from-CV stays disabled; Self-introduction Generate/Update omits the CV slice and continues when usable Have exists, and refuses when Have is unusable; no directory merge and no merged multi-file corpus; prior product text still describing a CV folder corpus is superseded when this ADR is accepted.
 - Skills sync-from-CV enablement from Profile readiness; hints for empty and other unreadable; on vanish-after-ready, sync-from-CV does not succeed and a user-visible use-time error or hint is shown; Save’s path-validity gate still follows current readiness flags only.
 
