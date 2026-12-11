@@ -80,8 +80,5 @@ def save_cover_letter_text(db_path: str, job_id: int, text: str) -> bool:
 
 
 def display_block_text(block_id: str, profile: AppConfig) -> str:
-    """File text for UI; empty voice blocks show the canonical insufficient placeholder."""
-    text = load_block_text(block_id, profile)
-    if block_id.startswith("voice:") and not text.strip():
-        return SORRY
-    return text
+    """File text for UI; never-attempted / empty committed stays empty (sorry is status-only after attempt)."""
+    return load_block_text(block_id, profile)

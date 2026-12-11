@@ -34,7 +34,7 @@ Rename and redefine the who-I-am card as Self-introduction: English first-person
 10. **Reflection prep and report.** Prep builds a **technical analysis report** with counts. Generate = full recount from the applicable corpus into a new report. Update = prior report plus delta since last successful accept (status re-entry is OK and low noise). The report is persisted as a text artifact beside other generated artifacts (not in the database). It is not shown in the UI. It is write-input only for later Reflection Update/Generate. It is never what Copy places on the clipboard. Visible Reflection is **not** canned prose substituted from that report — see Decision 11 and ADR-0008.
 11. **Visible Reflection.** The visible draft is the model’s **analysis notes** after only documented cleanup (whitespace / heading normalize), structured with variable interest-area parts — not a raw tally dump on the card, and not canned paragraphs built from the hidden report’s counts. Empty notes hard-fail under ADR-0008 notes-as-visible. A visual chart is out of scope for this ADR.
 12. **Reflection Update vs Generate chrome.** Same Update / Generate / Save / Copy shape, line-level prior-vs-draft diff before accept, Update gate, date bump on accept, Save-alone does not bump, busy-per-block, and failure-keeps-saved as for Self-introduction. Update/Generate for Reflection do not invoke Self-introduction or Voice chrome.
-13. **Voice boundary (short).** Self-introduction letter-accent prep is not Voice tone mining. Reflection applied-position analysis is not Voice. This ADR does not rewrite Voice.
+13. **Voice boundary (short).** Self-introduction letter-accent prep is not Voice tone mining. Reflection applied-position analysis is not Voice. This ADR does not rewrite Voice. Voice empty vs insufficient stays **status-only** per still-accepted ADR-0003 Decision 11 / S5–S7 (sorry string never Voice body/draft; Generate insufficient → empty body; Update insufficient → keep base; never-attempted → empty body with sorry neither in body nor status on open) — not a body/draft placeholder.
 
 ## Consequences
 
@@ -57,7 +57,7 @@ Rename and redefine the who-I-am card as Self-introduction: English first-person
 - Self-introduction day-window: always full CV + all Have (never trimmed/summarized/omitted for fit); accents day-filtered on Update; full accents on Generate when they fit; after quality mine, accent feed hard-bounded before the final write (and fit-mined when large), then omitted if still oversize; no silent profile mutation to enlarge context; ADR-0003 accept/date/diff/Update-gate/busy/failure spirit for this block.
 - Reflection corpus = Want + feedback + applied-position analysis; Generate = full recount; Update = prior report + delta; report is a sibling text artifact, not DB, not UI, write-input only, never Copy.
 - Visible Reflection = model analysis notes after only documented cleanup (whitespace / heading normalize); not canned prose from the report; not a raw tally dump; empty notes hard-fail under ADR-0008 notes-as-visible; visual chart out of scope.
-- Voice scenarios and mining rules unchanged; ADR-0004 chrome unchanged.
+- Voice scenarios and mining rules unchanged; Voice insufficient remains status-only per ADR-0003 (sorry never body/draft placeholder); ADR-0004 chrome unchanged.
 
 ## Scenarios
 
@@ -93,7 +93,7 @@ After a successful Reflection Generate or Update accept, a technical analysis re
 
 ### S7 — Boundaries with Voice; L1/L2 chrome independence
 
-Self-introduction letter-accent prep does not change Voice tone mining. Reflection applied-position analysis does not change Voice. Voice cards and Voice Update/Generate behavior remain as the still-accepted ADR-0003 Voice scenarios state. Distinct voice languages stay independent: L1 accept or decline never invokes L2 chrome.
+Self-introduction letter-accent prep does not change Voice tone mining. Reflection applied-position analysis does not change Voice. Voice cards and Voice Update/Generate behavior — including empty vs insufficient as **status-only** (ADR-0003 Decision 11 / S5–S7; sorry never Voice body/draft) — remain as the still-accepted ADR-0003 Voice scenarios state. Distinct voice languages stay independent: L1 accept or decline never invokes L2 chrome.
 
 ### S8 — CV corpus from plain text or PDF
 
@@ -168,7 +168,7 @@ The operator points the existing profile CV location at a plain-text file or at 
 | Success | Voice L has committed text and applicable letters; Self-introduction and Reflection corpora also exist | User uses Self-introduction Update/Generate or Reflection Update/Generate and accepts | Voice L committed text, last-generated date, and Voice mining exclusions are unchanged; Voice chrome was not required to run |
 | Conflict | Distinct committed voice texts exist for L1 and L2 | User uses L1’s Update or Generate and accepts via L1’s Save | Only L1 committed voice updates; L2 unchanged; L2’s Update/Generate/Save/Copy not invoked |
 | Failure that matters | Distinct committed voice for L1 and L2 | User uses L1’s Update or Generate and declines | L1 and L2 committed voice unchanged; L2’s Update/Generate/Save/Copy not invoked |
-| Failure that matters | Voice L Update or Generate rules from still-accepted ADR-0003 Voice scenarios apply | User looks for this ADR to redefine Voice letter-tone mining or Voice insufficient placeholder behavior | Voice letter-tone mining, detection, insufficient placeholder, and Voice day-window behavior remain as those still-accepted Voice scenarios state; this ADR does not replace them |
+| Failure that matters | Voice L Update or Generate rules from still-accepted ADR-0003 Voice scenarios apply | User looks for this ADR to redefine Voice letter-tone mining or Voice insufficient (status-only) behavior | Voice letter-tone mining, detection, Voice empty vs insufficient as status-only per ADR-0003 Decision 11 / S5–S7 (sorry never body/draft; Generate → empty body; Update → keep base; never-attempted → empty with sorry neither in body nor status), and Voice day-window behavior remain as those still-accepted Voice scenarios state; this ADR does not replace them |
 
 ### S8
 

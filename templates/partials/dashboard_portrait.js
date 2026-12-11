@@ -64,10 +64,13 @@
                         const soft_note = (state.softNote || '').trim();
                         const review = 'Review draft — edit if needed, then Save';
                         status.textContent = soft_note ? `${soft_note} ${review}` : review;
+                    } else if ((state.softNote || '').trim()) {
+                        // Prefer soft_note over dirty/"Unsaved edits" (ADR-0003 S5/S6:
+                        // Generate insufficient empties body while committed may stay
+                        // non-empty — status must stay canonical sorry, not dirty chrome).
+                        status.textContent = state.softNote.trim();
                     } else if (editor.value !== state.committed) {
                         status.textContent = 'Unsaved edits';
-                    } else if ((state.softNote || '').trim()) {
-                        status.textContent = state.softNote.trim();
                     } else {
                         status.textContent = state.committed.trim() ? 'Saved' : '';
                     }
@@ -253,9 +256,11 @@
                         const soft_note = (data.soft_note || '').trim();
                         state.softNote = soft_note;
                         editor.value = draft;
-                        // Accept-ready only when a real draft arrived (ADR-0008:
-                        // insufficient/skip must not set draftPending on empty).
-                        state.draftPending = Boolean(draft.trim());
+                        // Accept-ready only when a real draft arrived that differs from
+                        // committed (ADR-0008 empty/skip; ADR-0003 Update keep-base
+                        // insufficient is status-only — not accept-ready when unchanged).
+                        state.draftPending = Boolean(draft.trim())
+                            && draft !== state.committed;
                         if (!state.draftPending && status) {
                             // soft_note alone when prepare continued without an accept-ready draft
                             status.textContent = soft_note

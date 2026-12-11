@@ -59,6 +59,46 @@ RAW_LETTER_ONLY = "RAW_LETTER_BODY_ONLY_MARKER"
 ACCENT_ON_OR_AFTER = "ACCENT_ON_OR_AFTER_MARKER"
 ACCENT_BEFORE = "ACCENT_BEFORE_D_MARKER"
 TARGET_ROLE = "Staff Widgeteer TargetRole"
+VOICE_SORRY = "Sorry — there isn’t enough data right now to say something specific."
+
+
+def _voice_status_text(result: dict | None = None, chrome: dict | None = None) -> str:
+    """Operator-visible status from a Voice prepare payload and/or chrome (ADR-0003 status-only)."""
+    parts: list[str] = []
+    for source in (result or {}, chrome or {}):
+        for key in (
+            "status",
+            "status_message",
+            "status_text",
+            "chrome_status",
+            "shared_status",
+            "message",
+            "soft_note",
+            "error",
+        ):
+            value = source.get(key)
+            if value:
+                parts.append(str(value))
+    return "\n".join(parts)
+
+
+def _voice_card_status_from_page(page_html: str, lang: str = "da") -> str:
+    """Shared .block-status text inside the voice:{lang} card on the Portrait page."""
+    marker = f'data-block="voice:{lang}"'
+    start = page_html.find(marker)
+    if start < 0:
+        start = page_html.lower().find(marker.lower())
+    if start < 0:
+        return ""
+    tail = page_html[start:]
+    end = re.search(r"</article>", tail, flags=re.I)
+    card = tail[: end.end()] if end else tail
+    match = re.search(
+        r'<span\b[^>]*\bclass="[^"]*\b(?:portrait-status|block-status)\b[^"]*"[^>]*>(.*?)</span>',
+        card,
+        flags=re.I | re.S,
+    )
+    return match.group(1).strip() if match else ""
 
 
 def _bootstrap():
@@ -1601,15 +1641,35 @@ class Adr0006S7VoiceBoundaryTest(_Adr0006Case):
         self.assertEqual(bp.load_block_text("voice:uk", profile), "Ukrainian committed")
 
     def test_adr0006_s7_failure_voice_mining_rules_unchanged(self):
-        """ADR-0006 S7 Failure: Voice mining, insufficient placeholder, and day-window still as ADR-0003."""
+        """ADR-0006 S7 Failure: Voice mining, Generate insufficient status-only, and day-window still as ADR-0003.
+
+        Then (ADR-0006 S7 Failure that matters): Voice empty vs insufficient as status-only per
+        ADR-0003 Decision 11 / S5–S7 (sorry never body/draft; Generate → empty body; …).
+        """
         profile = self._profile("da")
         bp = _bootstrap()
-        # Insufficient → sorry placeholder (still-accepted ADR-0003 Voice behavior).
+        # Generate insufficient → empty body; canonical sorry in status only (ADR-0003 S5).
+        committed_before = "Prior non-empty Danish voice"
+        bp.save_block_text("voice:da", profile, committed_before)
         result = bp.prepare_generate("voice:da", self.db_path, profile, _mock_llm("x"))
         self.assertEqual(
             result["draft"],
-            "Sorry — there isn’t enough data right now to say something specific.",
+            "",
+            msg="ADR-0006 S7 Failure: Generate insufficient → draft/body empty (not sorry)",
         )
+        self.assertNotEqual(result["draft"], VOICE_SORRY)
+        self.assertNotIn(VOICE_SORRY, result["draft"])
+        self.assertEqual(
+            _voice_status_text(result=result).strip(),
+            VOICE_SORRY,
+            msg="ADR-0006 S7 Failure: status shows canonical sorry (status-only)",
+        )
+        self.assertEqual(
+            bp.load_block_text("voice:da", profile),
+            committed_before,
+            msg="ADR-0006 S7 Failure: empty/sorry-as-content not persisted",
+        )
+
         job = _insert_applied(self.db_path, "https://example.com/s7-mine", company="EvilCorpE")
         _force_cover_letter(
             self.db_path,
@@ -1655,6 +1715,70 @@ class Adr0006S7VoiceBoundaryTest(_Adr0006Case):
         self.assertIn("ON_OR_AFTER_D_LETTER", day_prompt)
         self.assertNotIn("BEFORE_D_LETTER", day_prompt)
         self.assertRegex(day_prompt, r"(?i)preserve|minimal")
+
+    def test_adr0006_s7_failure_voice_update_insufficient_keeps_base(self):
+        """ADR-0006 S7 Failure: Update insufficient → keep base B; status sorry; committed B (ADR-0003 Decision 11).
+
+        Then (ADR-0006 S7 Failure that matters): … Update → keep base … remain as still-accepted
+        ADR-0003 Voice scenarios. Uniquely fails if Update-insufficient replaces draft with empty/sorry.
+        """
+        profile = self._profile("da")
+        bp = _bootstrap()
+        base_b = "Committed base voice B for ADR-0006 S7"
+        d = date(2026, 3, 15)
+        bp.save_block_text("voice:da", profile, base_b)
+        bp.set_last_generated_day("voice:da", profile, d)
+        # Date D set (Update enabled); no usable Update letters → insufficient.
+        result = bp.prepare_update("voice:da", self.db_path, profile, _mock_llm("x"))
+        draft = result["draft"]
+        self.assertEqual(
+            draft,
+            base_b,
+            msg="ADR-0006 S7 Failure: Update insufficient → draft remains base B",
+        )
+        self.assertNotEqual(draft, "")
+        self.assertNotEqual(draft, VOICE_SORRY)
+        self.assertNotIn(VOICE_SORRY, draft)
+        self.assertEqual(
+            _voice_status_text(result=result).strip(),
+            VOICE_SORRY,
+            msg="ADR-0006 S7 Failure: Update insufficient → status shows canonical sorry",
+        )
+        self.assertEqual(bp.load_block_text("voice:da", profile), base_b)
+        self.assertEqual(bp.last_generated_day("voice:da", profile), d)
+
+    def test_adr0006_s7_failure_voice_never_attempted_open_no_sorry(self):
+        """ADR-0006 S7 Failure: never-attempted open → empty body; sorry neither in body nor status.
+
+        Then (ADR-0006 S7 Failure that matters): … never-attempted → empty with sorry neither in
+        body nor status … Uniquely fails if open injects sorry into display_block_text or status.
+        """
+        profile = self._profile("da")
+        bp = _bootstrap()
+        self.assertEqual(bp.load_block_text("voice:da", profile), "")
+        self.assertIsNone(bp.last_generated_day("voice:da", profile))
+
+        body = bp.display_block_text("voice:da", profile)
+        self.assertEqual(
+            body,
+            "",
+            msg="ADR-0006 S7 Failure: never-attempted open → display body empty",
+        )
+        self.assertNotIn(VOICE_SORRY, body)
+
+        chrome = bp.chrome_state("voice:da", profile, textarea=body)
+        self.assertNotIn(
+            VOICE_SORRY,
+            _voice_status_text(chrome=chrome),
+            msg="ADR-0006 S7 Failure: never-attempted open → sorry not in chrome status",
+        )
+        html = _render_portrait_page(self.tmpdir, profile)
+        page_status = _voice_card_status_from_page(html, "da")
+        self.assertNotIn(
+            VOICE_SORRY,
+            page_status,
+            msg="ADR-0006 S7 Failure: never-attempted open → sorry not in block status on page",
+        )
 
 
 # ---------------------------------------------------------------------------

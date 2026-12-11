@@ -4,6 +4,9 @@ ADR-0003 S1, S3, and S4 are superseded by ADR-0006; those tests live in
 `test_adr0006_self_introduction_and_reflection.py`. This module keeps S2, S5,
 S6, and S7 (Voice Update/Generate, detection, mining, day-window/busy/failure).
 
+Voice insufficiency (S5/S6) is status-only: canonical sorry string is never
+body/textarea content and is never persisted as Voice content.
+
 Integration / scenario tests only. Production code is expected to satisfy
 `spejder.workflows.bootstrap_blocks` and the Portrait-page card stack in the
 dashboard. Missing production seams fail as AssertionError (not collection errors).
@@ -189,6 +192,65 @@ class _Adr0003Case(unittest.TestCase):
         if args:
             return str(args[0])
         return str(kwargs.get("prompt", ""))
+
+
+def _status_text(result: dict | None = None, chrome: dict | None = None) -> str:
+    """Operator-visible status for a voice block (prepare payload and/or chrome)."""
+    parts: list[str] = []
+    for source in (result or {}, chrome or {}):
+        for key in (
+            "status",
+            "status_message",
+            "status_text",
+            "chrome_status",
+            "shared_status",
+            "message",
+            "soft_note",
+            "error",
+        ):
+            value = source.get(key)
+            if value:
+                parts.append(str(value))
+    return "\n".join(parts)
+
+
+def _voice_card_html(page_html: str, lang: str = "da") -> str:
+    """Portrait-page article HTML for voice:{lang}."""
+    match = re.search(
+        rf'<article\b[^>]*\bdata-block=["\']voice:{re.escape(lang)}["\'][^>]*>.*?</article>',
+        page_html,
+        flags=re.I | re.S,
+    )
+    if not match:
+        # Fallback: slice from data-block through next article/end of panel.
+        marker = f'data-block="voice:{lang}"'
+        start = page_html.find(marker)
+        if start < 0:
+            start = page_html.lower().find(f'data-block="voice:{lang}"'.lower())
+        if start < 0:
+            raise AssertionError(f"ADR-0003: missing voice:{lang} card on Portrait page")
+        tail = page_html[start:]
+        next_art = re.search(r"</article>", tail, flags=re.I)
+        return tail[: next_art.end()] if next_art else tail
+    return match.group(0)
+
+
+def _textarea_body_from_card(card_html: str) -> str:
+    match = re.search(r"<textarea\b[^>]*>(.*?)</textarea>", card_html, flags=re.I | re.S)
+    if not match:
+        raise AssertionError("ADR-0003: voice card missing textarea")
+    return match.group(1)
+
+
+def _block_status_from_card(card_html: str) -> str:
+    match = re.search(
+        r'<span\b[^>]*\bclass="[^"]*\b(?:portrait-status|block-status)\b[^"]*"[^>]*>(.*?)</span>',
+        card_html,
+        flags=re.I | re.S,
+    )
+    return match.group(1).strip() if match else ""
+
+
 class Adr0003S2VoiceUpdateGenerateTest(_Adr0003Case):
     def test_adr0003_s2_success_voice_update_day_window_preserve_diff_accept_copy(self):
         """ADR-0003 S2 Success: Voice Update since-day + preserve; diff; accept bumps date; Copy; Portrait intact."""
@@ -298,26 +360,122 @@ class Adr0003S2VoiceUpdateGenerateTest(_Adr0003Case):
         self.assertEqual(chrome["update_hint"], UPDATE_HINT)
         self.assertTrue(chrome["generate_enabled"])
 class Adr0003S5VoiceLanguagesDetectionTest(_Adr0003Case):
-    def test_adr0003_s5_success_insufficient_shows_sorry_placeholder(self):
-        """ADR-0003 S5 Success: insufficient voice → sorry placeholder; visible/editable/copyable."""
+    def test_adr0003_s5_empty_open_never_attempted_body_and_status_without_sorry(self):
+        """ADR-0003 S5 Empty: open never-attempted / empty committed → empty body; sorry not in body or status; Save disabled."""
         profile = self._profile("da")
         bp = _bootstrap()
-        # No usable letters → Update/Generate yields the sorry placeholder in the draft/textarea.
-        llm = _mock_llm("should-not-matter")
-        result = bp.prepare_generate("voice:da", self.db_path, profile, llm)
+        # Never generated / never attempted: no Generate or Update attempt; committed empty.
+        self.assertEqual(bp.load_block_text("voice:da", profile), "")
+        self.assertIsNone(bp.last_generated_day("voice:da", profile))
+
+        body = bp.display_block_text("voice:da", profile)
         self.assertEqual(
-            result["draft"],
-            SORRY,
-            msg="ADR-0003 S5: draft/textarea from Generate must hold the sorry placeholder",
+            body,
+            "",
+            msg="ADR-0003 S5 Empty: textarea/body content is empty on open",
         )
-        chrome = bp.chrome_state("voice:da", profile, textarea=result["draft"])
-        self.assertEqual(chrome["copy_text"], result["draft"])
-        self.assertEqual(chrome["copy_text"], SORRY)
+        self.assertNotIn(SORRY, body)
+
+        html = _render_portrait_page(self.tmpdir, profile)
+        card = _voice_card_html(html, "da")
+        textarea_body = _textarea_body_from_card(card)
+        self.assertEqual(
+            textarea_body.strip(),
+            "",
+            msg="ADR-0003 S5 Empty: Portrait-page textarea is empty",
+        )
+        self.assertNotIn(SORRY, textarea_body)
+        status_on_open = _block_status_from_card(card)
+        self.assertNotIn(
+            SORRY,
+            status_on_open,
+            msg="ADR-0003 S5 Empty: canonical sorry is not shown in that block’s status on open",
+        )
+        chrome = bp.chrome_state("voice:da", profile, textarea=body)
+        self.assertNotIn(SORRY, _status_text(chrome=chrome))
+        self.assertFalse(
+            chrome["save_enabled"],
+            msg="ADR-0003 S5 Empty: Save is disabled for empty never-attempted voice",
+        )
+        self.assertEqual(chrome["copy_text"], "")
         self.assertTrue(chrome.get("visible", True))
         self.assertTrue(chrome.get("editable", True))
 
-    def test_adr0003_s5_empty_letter_language_from_text_not_jd(self):
-        """ADR-0003 S5 Empty: JD language A, letter detects as B → letter treated as B."""
+    def test_adr0003_s5_empty_generate_insufficient_body_empty_status_sorry(self):
+        """ADR-0003 S5 Empty: Generate insufficient → body empty (≠ sorry); status shows sorry; no persist; date unchanged; Save disabled."""
+        profile = self._profile("da")
+        bp = _bootstrap()
+        committed_before = "Prior non-empty Danish voice"
+        bp.save_block_text("voice:da", profile, committed_before)
+        d = date(2026, 3, 1)
+        bp.set_last_generated_day("voice:da", profile, d)
+        # Applicable letter set empty → insufficient Generate.
+        llm = _mock_llm("should-not-matter")
+        result = bp.prepare_generate("voice:da", self.db_path, profile, llm)
+        draft = result["draft"]
+        self.assertEqual(
+            draft,
+            "",
+            msg="ADR-0003 S5 Empty: Generate insufficient → draft/body is empty (not the sorry string)",
+        )
+        self.assertNotEqual(draft, SORRY)
+        self.assertNotIn(SORRY, draft)
+        status = _status_text(result=result)
+        self.assertEqual(
+            status.strip(),
+            SORRY,
+            msg="ADR-0003 S5 Empty: status message shows the canonical sorry string",
+        )
+        self.assertEqual(
+            bp.load_block_text("voice:da", profile),
+            committed_before,
+            msg="ADR-0003 S5 Empty: empty/sorry-as-content are not persisted as committed content",
+        )
+        self.assertNotEqual(bp.load_block_text("voice:da", profile), "")
+        self.assertNotEqual(bp.load_block_text("voice:da", profile), SORRY)
+        self.assertEqual(bp.last_generated_day("voice:da", profile), d)
+        chrome = bp.chrome_state("voice:da", profile, textarea=draft)
+        self.assertFalse(chrome["save_enabled"])
+        self.assertEqual(chrome["copy_text"], "")
+        self.assertTrue(chrome.get("visible", True))
+        self.assertTrue(chrome.get("editable", True))
+
+    def test_adr0003_s5_conflict_update_insufficient_keeps_base_status_sorry(self):
+        """ADR-0003 S5 Conflict: Update insufficient → body stays base B; status sorry; committed B; date D; Save disabled."""
+        profile = self._profile("da")
+        bp = _bootstrap()
+        base_b = "Committed base voice B"
+        d = date(2026, 3, 15)
+        bp.save_block_text("voice:da", profile, base_b)
+        bp.set_last_generated_day("voice:da", profile, d)
+        # Update enabled (date D set); applicable Update letter set empty → nothing usable.
+        llm = _mock_llm("should-not-matter")
+        result = bp.prepare_update("voice:da", self.db_path, profile, llm)
+        draft = result["draft"]
+        self.assertEqual(
+            draft,
+            base_b,
+            msg="ADR-0003 S5 Conflict: body remains base B (not empty, not sorry)",
+        )
+        self.assertNotEqual(draft, "")
+        self.assertNotEqual(draft, SORRY)
+        self.assertNotIn(SORRY, draft)
+        status = _status_text(result=result)
+        self.assertEqual(
+            status.strip(),
+            SORRY,
+            msg="ADR-0003 S5 Conflict: status shows the canonical sorry string",
+        )
+        self.assertEqual(bp.load_block_text("voice:da", profile), base_b)
+        self.assertEqual(bp.last_generated_day("voice:da", profile), d)
+        chrome = bp.chrome_state("voice:da", profile, textarea=draft)
+        self.assertFalse(chrome["save_enabled"])
+        self.assertEqual(chrome["copy_text"], base_b)
+        self.assertTrue(chrome.get("visible", True))
+        self.assertTrue(chrome.get("editable", True))
+
+    def test_adr0003_s5_success_letter_language_from_text_not_jd(self):
+        """ADR-0003 S5 Success: JD language A, letter detects as B → letter treated as B."""
         profile = self._profile("da", "uk")
         bp = _bootstrap()
         letter = "Jeg er en erfaren udvikler med fokus på API-design og samarbejde."
@@ -404,21 +562,84 @@ class Adr0003S6MiningExclusionsTest(_Adr0003Case):
             self.assertNotIn(token, prompt)
             self.assertNotIn(token, result["draft"])
 
-    def test_adr0003_s6_failure_insufficient_after_strip_uses_sorry(self):
-        """ADR-0003 S6 Failure that matters: after strip nothing usable → sorry; no E/R/C; still usable."""
+    def test_adr0003_s6_empty_generate_after_strip_body_empty_status_sorry(self):
+        """ADR-0003 S6 Empty: Generate after strip nothing usable → empty body; status sorry; no E/R/C invent; Save disabled."""
         profile = self._profile("da")
         bp = _bootstrap()
+        committed_before = "Prior voice before strip-empty Generate"
+        bp.save_block_text("voice:da", profile, committed_before)
+        d = date(2026, 2, 1)
+        bp.set_last_generated_day("voice:da", profile, d)
         job = _insert_applied(self.db_path, "https://example.com/strip-only", company="EvilCorpE")
-        letter = "EvilCorpE only. Role R-FACT. Email contact@example-c.test."
+        # Employer E / role R / contact C only — after strip nothing usable remains.
+        letter = "EvilCorpE. Role R-FACT. contact@example-c.test."
         _force_cover_letter(self.db_path, job, letter)
         llm = _mock_llm("should not invent style")
-        result = bp.prepare_generate("voice:da", self.db_path, profile, llm)
+        with _patch_confident_detector("da"):
+            result = bp.prepare_generate("voice:da", self.db_path, profile, llm)
         draft = result["draft"]
-        self.assertEqual(draft, SORRY)
+        self.assertEqual(
+            draft,
+            "",
+            msg="ADR-0003 S6 Empty: Generate after strip → draft/body is empty (not the sorry string)",
+        )
+        self.assertNotEqual(draft, SORRY)
         for token in ("EvilCorpE", "R-FACT", "contact@example-c.test"):
             self.assertNotIn(token, draft)
+        status = _status_text(result=result)
+        self.assertEqual(
+            status.strip(),
+            SORRY,
+            msg="ADR-0003 S6 Empty: status shows the canonical sorry string",
+        )
+        self.assertEqual(bp.load_block_text("voice:da", profile), committed_before)
+        self.assertEqual(bp.last_generated_day("voice:da", profile), d)
         chrome = bp.chrome_state("voice:da", profile, textarea=draft)
-        self.assertEqual(chrome["copy_text"], SORRY)
+        self.assertFalse(chrome["save_enabled"])
+        self.assertEqual(chrome["copy_text"], "")
+        self.assertTrue(chrome.get("visible", True))
+        self.assertTrue(chrome.get("editable", True))
+
+    def test_adr0003_s6_conflict_update_after_strip_keeps_base_status_sorry(self):
+        """ADR-0003 S6 Conflict: Update after strip nothing usable → keep base B; status sorry; date D; Save disabled."""
+        profile = self._profile("da")
+        bp = _bootstrap()
+        base_b = "Committed base voice B after strip"
+        d = date(2026, 2, 10)
+        bp.save_block_text("voice:da", profile, base_b)
+        bp.set_last_generated_day("voice:da", profile, d)
+        job = _insert_applied(self.db_path, "https://example.com/strip-update", company="EvilCorpE")
+        letter = "EvilCorpE. Role R-FACT. contact@example-c.test."
+        _force_cover_letter(
+            self.db_path,
+            job,
+            letter,
+            datetime(2026, 2, 12, tzinfo=timezone.utc),
+        )
+        llm = _mock_llm("should not invent style")
+        with _patch_confident_detector("da"):
+            result = bp.prepare_update("voice:da", self.db_path, profile, llm)
+        draft = result["draft"]
+        self.assertEqual(
+            draft,
+            base_b,
+            msg="ADR-0003 S6 Conflict: body remains base B (Decision 11 Update keep base)",
+        )
+        self.assertNotEqual(draft, SORRY)
+        for token in ("EvilCorpE", "R-FACT", "contact@example-c.test"):
+            # Must not invent E/R/C style into the body when keeping base.
+            if token not in base_b:
+                self.assertNotIn(token, draft)
+        status = _status_text(result=result)
+        self.assertEqual(
+            status.strip(),
+            SORRY,
+            msg="ADR-0003 S6 Conflict: status shows the canonical sorry string",
+        )
+        self.assertEqual(bp.last_generated_day("voice:da", profile), d)
+        chrome = bp.chrome_state("voice:da", profile, textarea=draft)
+        self.assertFalse(chrome["save_enabled"])
+        self.assertEqual(chrome["copy_text"], base_b)
         self.assertTrue(chrome.get("visible", True))
         self.assertTrue(chrome.get("editable", True))
 
@@ -573,12 +794,13 @@ class Adr0003S7DayWindowsBusyFailureTest(_Adr0003Case):
             other = bp.prepare_generate("voice:uk", self.db_path, profile, llm_other)
             self.assertIn("draft", other)
 
-    def test_adr0003_s7_second_try_model_failure_keeps_saved_no_date_bump(self):
-        """ADR-0003 S7 Second try: model failure keeps saved non-placeholder; error; date unchanged."""
+    def test_adr0003_s7_second_try_model_failure_keeps_saved_sorry_not_in_body(self):
+        """ADR-0003 S7 Second try: model failure keeps saved body unchanged; sorry not in body; error; date unchanged."""
         profile = self._profile("da")
         bp = _bootstrap()
         d = date(2026, 4, 10)
-        bp.save_block_text("voice:da", profile, "Saved custom voice")
+        saved = "Saved custom voice"
+        bp.save_block_text("voice:da", profile, saved)
         bp.set_last_generated_day("voice:da", profile, d)
         job = _insert_applied(self.db_path, "https://example.com/fail")
         _force_cover_letter(self.db_path, job, "Dansk brev med tone")
@@ -587,8 +809,13 @@ class Adr0003S7DayWindowsBusyFailureTest(_Adr0003Case):
         with _patch_confident_detector("da"):
             with self.assertRaises(Exception) as ctx:
                 bp.prepare_update("voice:da", self.db_path, profile, llm)
-        self.assertEqual(bp.load_block_text("voice:da", profile), "Saved custom voice")
-        self.assertNotEqual(bp.load_block_text("voice:da", profile), SORRY)
+        body = bp.load_block_text("voice:da", profile)
+        self.assertEqual(body, saved)
+        self.assertNotIn(
+            SORRY,
+            body,
+            msg="ADR-0003 S7 Second try: sorry/insufficient string is not written into the body",
+        )
         self.assertEqual(bp.last_generated_day("voice:da", profile), d)
         # Error must be observable on that block (exception message or returned error field)
         err = str(ctx.exception).lower()

@@ -32,6 +32,6 @@ Editable bootstrap of Self-introduction, Reflection, and per-language voice card
 - Both return line-level `diff_html`. Accept bumps last-generated day; Save alone does not (and does not rewrite the Reflection report).
 
 **Voice display / mining:**
-- `display_block_text` — empty voice file → canonical sorry placeholder on page open / block GET (does not write the file; does not overwrite saved non-placeholder on model failure).
+- `display_block_text` — never-attempted / empty committed voice → empty textarea/body on open and block GET (canonical sorry is not injected into body or that block’s status on open; does not write the file). Save disabled while empty.
 - Letter language: detection only; low-confidence/unknown excluded from all voice mining (no detector-down degraded include).
-- Insufficient after strip = no letters or empty strip result — no character-count floor.
+- Insufficient after strip = no letters or empty strip result — no character-count floor. Status-only: prepare puts the canonical sorry in `soft_note` / shared status, never in draft/body. Generate insufficient → empty draft (even when committed was non-empty); empty/sorry not persisted; last-generated date unchanged; Save disabled. Portrait UI: when soft_note is set and not accept-ready, shared status shows soft_note (canonical sorry) — not dirty/"Unsaved edits" chrome that would clobber it when the textarea was emptied against a non-empty committed file. Update insufficient → draft remains committed base; committed and date unchanged; Save disabled when content unchanged (not accept-ready).

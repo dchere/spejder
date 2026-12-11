@@ -523,13 +523,16 @@ def _prepare_voice(
     set_progress_phase(block_id, PHASE_ASSEMBLING_CORPUS)
     pairs = _voice_letters(db_path, profile, lang, since)
     # Insufficient = no letters in set, or nothing left after strip (no char-count floor).
+    # Status-only: soft_note carries canonical sorry; draft is never the sorry string.
+    # Generate → empty draft; Update → keep committed base (Decision 11).
     usable = [text for _, text in pairs if text.strip()]
     if not usable:
-        draft = SORRY
+        draft = prior if mode == "update" else ""
         return {
             "draft": draft,
             "committed": prior,
             "diff_html": render_portrait_diff_html(prior, draft),
+            "soft_note": SORRY,
         }
     preserve = mode == "update"
     prompt = _build_voice_prompt(
