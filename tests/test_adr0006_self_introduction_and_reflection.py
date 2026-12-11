@@ -378,6 +378,17 @@ OPENING_LINE = "I open every letter the same way OPENING_LINE_MARKER."
 LETTER_THANKS = "Thank you for your consideration THANKS_MARKER."
 LETTER_REGARDS = "Best regards, REGARDS_MARKER"
 LETTER_PLACEHOLDER = "[Your Name] PLACEHOLDER_MARKER"
+# ADR-0006 S4: assistant chrome / letter-to-employer tone sample symptoms (Decision 5–6).
+ASSISTANT_CHROME_UPDATED = "Here is your updated text"
+ASSISTANT_CHROME_ADJUST = "Feel free to adjust"
+LETTER_TONE_LOOK_FORWARD = "I look forward to hearing from you"
+LETTER_TONE_WELL_SUITED = "well-suited for this role"
+_S4_ASSISTANT_LETTER_CHROME_SAMPLES = (
+    ASSISTANT_CHROME_UPDATED,
+    ASSISTANT_CHROME_ADJUST,
+    LETTER_TONE_LOOK_FORWARD,
+    LETTER_TONE_WELL_SUITED,
+)
 # Role token that naive mid-word / role-fragment scrub would punch out of "leadership".
 PREP_ROLE = "Lead"
 PREP_CONTACT = "prep-contact@example-prep.test"
@@ -1305,7 +1316,7 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
 
 class Adr0006S4ResultContractTest(_Adr0006Case):
     def test_adr0006_s4_success_prompt_contract_and_accepted_shape(self):
-        """ADR-0006 S4 Success: prompt forbids letter chrome/placeholders; accepted SI shape."""
+        """ADR-0006 S4 Success: prompt forbids letter/assistant chrome; draft+diff are SI only."""
         profile = self._profile("da")
         bp = _bootstrap()
         _write(self.portrait_path, "Prior SI")
@@ -1322,17 +1333,42 @@ class Adr0006S4ResultContractTest(_Adr0006Case):
 
         def _generate(prompt, max_tokens=0, **_kwargs):
             # Unconstrained model may emit fixture role/employer as a heading,
-            # letter chrome, placeholders, and third-person prose — product must
-            # enforce accepted Self-introduction shape (not a cover letter).
+            # letter chrome, placeholders, assistant chrome / letter tone, and
+            # third-person prose — product must scrub draft+diff to SI content.
             return (
+                f"{ASSISTANT_CHROME_UPDATED}\n"
                 f"## {TARGET_ROLE} at TargetCo\n"
                 "The applicant builds APIs and collaborates across teams.\n"
+                f"{ASSISTANT_CHROME_ADJUST}\n"
+                f"{LETTER_TONE_LOOK_FORWARD}\n"
+                f"I am {LETTER_TONE_WELL_SUITED}.\n"
                 f"{LETTER_THANKS}\n{LETTER_REGARDS}\n{LETTER_PLACEHOLDER}"
             )
 
         llm = MagicMock()
         llm.generate.side_effect = _generate
         result = bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
+        # Scrub symptom first: draft + prior-vs-draft diff must be SI content only
+        # (assistant chrome / letter-to-employer tone samples absent).
+        draft = result["draft"]
+        diff_html = result["diff_html"]
+        for sample in _S4_ASSISTANT_LETTER_CHROME_SAMPLES:
+            self.assertNotIn(
+                sample,
+                draft,
+                msg=(
+                    "ADR-0006 S4 Success: draft after scrub must be Self-introduction "
+                    f"content only (absent sample chrome {sample!r})"
+                ),
+            )
+            self.assertNotIn(
+                sample,
+                diff_html,
+                msg=(
+                    "ADR-0006 S4 Success: line-level prior-vs-draft diff must be "
+                    f"Self-introduction content only (absent sample chrome {sample!r})"
+                ),
+            )
         prompt = self._prompt(llm)
         # Purpose AND soft chat-context are both required (not OR'd together).
         self.assertRegex(
@@ -1396,6 +1432,16 @@ class Adr0006S4ResultContractTest(_Adr0006Case):
                 "(corpus placeholder text alone is not enough)"
             ),
         )
+        self.assertRegex(
+            instruction,
+            r"(?i)(?:\bdo not\b|\bdon't\b|\bmust not\b|\bnever\b|\bforbid|\bavoid\b).{0,120}"
+            r"(?:assistant chrome|assistant wrapping|letter[- ]to[- ]employer tone|"
+            r"Here is your updated text|Feel free to adjust)",
+            msg=(
+                "ADR-0006 S4 Success: prompt instructions must forbid assistant "
+                "chrome / letter-to-employer tone (sample symptoms)"
+            ),
+        )
         self.assertNotRegex(prompt, r"(?i)\b\d{2,4}\s*words?\b|\bword count\b|\bmax(?:imum)?\s+\d+\s+words?\b")
         # Accept whatever draft prepare returned; product must enforce shape on accept/persist.
         bp.accept_block(SI_BLOCK, profile, result["draft"])
@@ -1450,9 +1496,18 @@ class Adr0006S4ResultContractTest(_Adr0006Case):
             text,
             msg="ADR-0006 S4 Success: accepted text has no placeholders",
         )
+        for sample in _S4_ASSISTANT_LETTER_CHROME_SAMPLES:
+            self.assertNotIn(
+                sample,
+                text,
+                msg=(
+                    "ADR-0006 S4 Success: accepted text must not retain assistant/"
+                    f"letter chrome sample {sample!r}"
+                ),
+            )
 
     def test_adr0006_s4_failure_no_separate_job_targeted_letter_artifact(self):
-        """ADR-0006 S4 Failure: only SI committed text (+ date) change among letter-like outputs."""
+        """ADR-0006 S4 Failure: only SI text+date change; sample chrome not what accept/Copy persist."""
         profile = self._profile("da")
         bp = _bootstrap()
         d = date(2026, 5, 1)
@@ -1469,9 +1524,40 @@ class Adr0006S4ResultContractTest(_Adr0006Case):
             before_letters = {int(r[0]): r[1] for r in cur.fetchall()}
         finally:
             conn.close()
-        llm = _mock_llm("I am an engineer who collaborates widely.")
+
+        def _generate(prompt, max_tokens=0, **_kwargs):
+            return (
+                f"{ASSISTANT_CHROME_UPDATED}\n"
+                "I am an engineer who collaborates widely.\n"
+                f"{ASSISTANT_CHROME_ADJUST}\n"
+                f"{LETTER_TONE_LOOK_FORWARD}\n"
+                f"I am {LETTER_TONE_WELL_SUITED}."
+            )
+
+        llm = MagicMock()
+        llm.generate.side_effect = _generate
         result = bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
         bp.accept_block(SI_BLOCK, profile, result["draft"])
+        saved = bp.load_block_text(SI_BLOCK, profile)
+        chrome = bp.chrome_state(SI_BLOCK, profile, textarea=saved)
+        copy_text = chrome["copy_text"]
+        for sample in _S4_ASSISTANT_LETTER_CHROME_SAMPLES:
+            self.assertNotIn(
+                sample,
+                saved,
+                msg=(
+                    "ADR-0006 S4 Failure: sample assistant/letter chrome must not "
+                    f"be what accept persists ({sample!r})"
+                ),
+            )
+            self.assertNotIn(
+                sample,
+                copy_text,
+                msg=(
+                    "ADR-0006 S4 Failure: sample assistant/letter chrome must not "
+                    f"be what Copy persists ({sample!r})"
+                ),
+            )
         conn = _connect(self.db_path)
         try:
             cur = conn.cursor()

@@ -69,6 +69,27 @@ def _strip_letter_chrome_phrases(text: str) -> str:
         out,
     )
     out = re.sub(r"(?i)^\s*(?:thanks|regards)\b[^.!?\n]*[.!]?", " ", out, flags=re.M)
+    # Assistant chrome / letter-to-employer tone (ADR-0006 S4 sample symptoms).
+    out = re.sub(
+        r"(?i)\bhere is your updated text\b[^.!?\n]*[.!]?",
+        " ",
+        out,
+    )
+    out = re.sub(
+        r"(?i)\bfeel free to adjust\b[^.!?\n]*[.!]?",
+        " ",
+        out,
+    )
+    out = re.sub(
+        r"(?i)\bi look forward\b[^.!?\n]*[.!]?",
+        " ",
+        out,
+    )
+    out = re.sub(
+        r"(?i)\bwell[- ]suited for this role\b[^.!?\n]*[.!]?",
+        " ",
+        out,
+    )
     out = re.sub(
         r"(?i)\b(?:e-?mail|phone|tel|contact|call me at)\b[:\s]*\S*",
         " ",
@@ -99,6 +120,13 @@ def _unit_is_residual_letter_chrome(unit: str) -> bool:
     if re.search(r"(?i)\bopen every letter\b", text):
         return True
     if re.search(r"(?i)\bthank you for your consideration\b|\bbest regards\b", text):
+        return True
+    if re.search(r"(?i)\bhere is your updated text\b|\bfeel free to adjust\b", text):
+        return True
+    if re.search(r"(?i)\bi look forward\b|\bwell[- ]suited for this role\b", text):
+        return True
+    # Leftover "I am ." after stripping "well-suited for this role" mid-sentence.
+    if re.fullmatch(r"(?i)i am\.?", text):
         return True
     return bool(re.search(r"\[.*?\]", text) or re.search(r"(?i)\bplaceholder\b", text))
 

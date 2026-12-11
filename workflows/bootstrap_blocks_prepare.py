@@ -72,8 +72,16 @@ from spejder.workflows.user_portrait import (
 )
 
 SORRY = "Sorry — there isn’t enough data right now to say something specific."
-_PRESERVE_INSTRUCTION = (
+# Voice Update (ADR-0003 / ADR-0006 S7): short preserve / minimal-edit only.
+_VOICE_PRESERVE_INSTRUCTION = (
     "Preserve accurate prior wording; make minimal edits only to reflect new sources."
+)
+# Self-introduction Update (ADR-0007 S1): hardened structure + baseline person-claims.
+_SELF_INTRODUCTION_PRESERVE_INSTRUCTION = (
+    "Preserve accurate prior wording; make minimal edits only to reflect new sources. "
+    "Prefer prior reviewed structure/sectioning. "
+    "Keep baseline person-claims/facts when new sources do not require "
+    "correction or removal of those person-claims."
 )
 
 
@@ -257,7 +265,7 @@ def _build_voice_prompt(
         "Output ONLY the voice text (no preamble).",
     ]
     if preserve:
-        parts.append(_PRESERVE_INSTRUCTION)
+        parts.append(_VOICE_PRESERVE_INSTRUCTION)
         parts.append(f"PRIOR COMMITTED VOICE:\n{prior or '(none)'}")
     parts.append("COVER LETTER SOURCES:\n" + "\n\n---\n\n".join(letters))
     return "\n\n".join(parts)
@@ -353,10 +361,13 @@ def _build_self_introduction_prompt(
         "Do not write a letter-to-employer form or a cover letter to an employer.",
         "Do not include standard letter endings/chrome (thanks, regards, sign-offs).",
         "Do not use placeholders.",
+        "Do not include assistant chrome or letter-to-employer tone "
+        "(for example: 'Here is your updated text', 'Feel free to adjust', "
+        "looking forward to hearing from you, well-suited for this role).",
         "Output ONLY the updated text (no preamble).",
     ]
     if preserve:
-        parts.append(_PRESERVE_INSTRUCTION)
+        parts.append(_SELF_INTRODUCTION_PRESERVE_INSTRUCTION)
         parts.append(f"PRIOR COMMITTED SELF-INTRODUCTION:\n{prior or '(none)'}")
     if cv_text.strip():
         parts.append(f"CV TEXT:\n{cv_text.strip()}")
@@ -600,8 +611,7 @@ def _prepare_self_introduction(
                 raise SelfIntroductionPrepareError(
                     _self_introduction_hard_fail_message(
                         mode,
-                        "PDF tooling is missing and there are no Have skills "
-                        "to continue with",
+                        "PDF tooling is missing and there are no Have skills to continue with",
                     )
                 )
             raise SelfIntroductionPrepareError(
