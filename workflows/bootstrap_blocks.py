@@ -1,4 +1,4 @@
-"""ADR-0003 / ADR-0006 / ADR-0007 / ADR-0008: Self-introduction / Reflection / voice Update·Generate·Save·Copy."""
+"""ADR-0003 / ADR-0006 / ADR-0007 / ADR-0008 / ADR-0009: SI / Reflection / voice Update·Generate·Save·Discard·Copy."""
 
 from __future__ import annotations
 
@@ -21,11 +21,13 @@ from spejder.workflows.bootstrap_blocks_progress import (
     record_progress_timing_sample,
 )
 from spejder.workflows.bootstrap_blocks_store import (
+    DISCARD_CONFIRM,
     UPDATE_HINT,
     BlockBusyError,
     accept_block,
     chrome_state,
     clear_pending_reflection_report,
+    discard_block,
     last_generated_day,
     load_block_text,
     load_reflection_report,
@@ -38,6 +40,7 @@ from spejder.workflows.bootstrap_blocks_store import (
 
 __all__ = [
     "SORRY",
+    "DISCARD_CONFIRM",
     "UPDATE_HINT",
     "BlockBusyError",
     "BootstrapBlockPrepareError",
@@ -48,6 +51,7 @@ __all__ = [
     "chrome_state",
     "clear_pending_reflection_report",
     "configured_voice_languages",
+    "discard_block",
     "display_block_text",
     "last_generated_day",
     "letter_language_for_voice",

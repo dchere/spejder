@@ -162,6 +162,7 @@
                     <button class="portrait-btn btn-block-generate" type="button" onclick="bootstrapBlockGenerate(this)">Generate</button>
                     <button class="portrait-btn btn-block-update" type="button" {% if not block.update_enabled %}disabled aria-description="{{ block.update_hint }}"{% endif %} onclick="bootstrapBlockUpdate(this)">Update</button>
                     <button class="portrait-btn portrait-save-btn btn-block-save" type="button" {% if not block.save_enabled %}disabled{% endif %} onclick="bootstrapBlockSave(this)">Save</button>
+                    <button class="portrait-btn btn-block-discard" type="button" {% if not block.discard_enabled %}disabled{% endif %} onclick="bootstrapBlockDiscard(this)">Discard</button>
                     <button class="portrait-btn btn-block-copy" type="button" onclick="bootstrapBlockCopy(this)">Copy</button>
                     <span class="portrait-status block-status" aria-live="polite"></span>
                 </div>
