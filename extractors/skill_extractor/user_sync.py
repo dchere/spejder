@@ -80,8 +80,12 @@ def sync_user_skills(
     replace: bool = False,
     quiet_model: bool = False,
     llm: Optional[LocalLLM] = None,
+    cv_text: Optional[str] = None,
 ) -> dict:
     """Extract skills from CV and merge into profile ``user_skills``.
+
+    When ``cv_text`` is provided (including empty), that content is used and the
+    CV path is not re-read — Profile use-time handoff for sync-from-CV.
 
     Returns a result dict with ``ok`` and either counts or ``error``.
     Raises ``ValueError`` when no model/LLM is available (CLI wraps as SystemExit).
@@ -95,9 +99,14 @@ def sync_user_skills(
     ensure_db(db_path)
     _ensure_skill_pattern_seed_migration(db_path, profile_path)
 
-    print(f"Sync user skills: loading CV from {cv_path}")
+    if cv_text is None:
+        print(f"Sync user skills: loading CV from {cv_path}")
+        cv_text = load_cv_text(cv_path, max_chars=int(max_chars))
+    else:
+        print(f"Sync user skills: using provided CV text (chars={len(cv_text)})")
+        if int(max_chars) > 0 and len(cv_text) > int(max_chars):
+            cv_text = cv_text[: int(max_chars)]
 
-    cv_text = load_cv_text(cv_path, max_chars=int(max_chars))
     if not cv_text.strip():
         message = f"CV not found or empty: {cv_path}"
         print(message)

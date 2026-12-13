@@ -1,5 +1,7 @@
 # spejder.managers.dashboard_manager
 
+Accepted scenarios: [ADR-0011](../docs/adr/0011-profile-path-validity-ownership-and-cues.md) (Skills sync-from-CV button enablement/hint from Profile CV readiness flags at render time). Site brand mark / shared favicon / report heading mark: dashboard templates reference brand files in-repo at `spejder/static/` (served by the GUI app at `/static`), not only files copied into the report directory. [ADR-0012](../docs/adr/0012-site-brand-mark-favicon-report-heading-readme.md).
+
 **Purpose:**
 Generate HTML dashboards for the reporting modules.
 

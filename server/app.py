@@ -6,20 +6,23 @@ import errno
 import socket
 import threading
 from collections.abc import Callable
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from spejder.server.context import ServerRuntime
+from spejder.server.routers.companies import router as companies_router
 from spejder.server.routers.jobs import router as jobs_router
 from spejder.server.routers.jobs_applied_extras import router as jobs_applied_extras_router
-from spejder.server.routers.companies import router as companies_router
 from spejder.server.routers.ops import router as ops_router
 from spejder.server.routers.portrait import router as portrait_router
 from spejder.server.routers.profile import router as profile_router
 from spejder.server.routers.skills import router as skills_router
 from spejder.server.routers.skills_block_delete import router as skills_block_delete_router
+
+_PACKAGE_STATIC_DIR = Path(__file__).resolve().parents[1] / "static"
 
 
 def create_app(
@@ -87,6 +90,11 @@ def create_app(
     app.include_router(ops_router)
     app.include_router(portrait_router)
     app.include_router(profile_router)
+    app.mount(
+        "/static",
+        StaticFiles(directory=str(_PACKAGE_STATIC_DIR), check_dir=False),
+        name="package_static",
+    )
     app.mount("/", StaticFiles(directory=report_dir, html=True), name="static")
     return app
 

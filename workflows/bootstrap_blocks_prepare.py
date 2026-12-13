@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import time
 from datetime import date, datetime, timezone
@@ -71,8 +72,16 @@ from spejder.workflows.user_portrait import (
 )
 
 SORRY = "Sorry — there isn’t enough data right now to say something specific."
-_PRESERVE_INSTRUCTION = (
+# Voice Update (ADR-0003 / ADR-0006 S7): short preserve / minimal-edit only.
+_VOICE_PRESERVE_INSTRUCTION = (
     "Preserve accurate prior wording; make minimal edits only to reflect new sources."
+)
+# Self-introduction Update (ADR-0007 S1): hardened structure + baseline person-claims.
+_SELF_INTRODUCTION_PRESERVE_INSTRUCTION = (
+    "Preserve accurate prior wording; make minimal edits only to reflect new sources. "
+    "Prefer prior reviewed structure/sectioning. "
+    "Keep baseline person-claims/facts when new sources do not require "
+    "correction or removal of those person-claims."
 )
 
 
@@ -256,14 +265,19 @@ def _build_voice_prompt(
         "Output ONLY the voice text (no preamble).",
     ]
     if preserve:
-        parts.append(_PRESERVE_INSTRUCTION)
+        parts.append(_VOICE_PRESERVE_INSTRUCTION)
         parts.append(f"PRIOR COMMITTED VOICE:\n{prior or '(none)'}")
     parts.append("COVER LETTER SOURCES:\n" + "\n\n---\n\n".join(letters))
     return "\n\n".join(parts)
 
 
 def _strip_letter_chrome_from_draft(draft: str) -> str:
-    """Drop letter-to-employer chrome from accepted Self-introduction shape."""
+    """Drop letter/assistant chrome from SI draft (widened multilingual scrub).
+
+    Uses the always-on quality-mine chrome strip so English and multilingual
+    assistant/instruction samples never reach draft, diff, accept, or Copy.
+    Does not blanket-scrub employers from CV or approved prior Self-introduction.
+    """
     stripped = _strip_letter_chrome_phrases(draft)
     kept: list[str] = []
     for unit in _merge_units(stripped):
@@ -316,6 +330,7 @@ def _enforce_self_introduction_shape(
         lines.append(line)
     text = "\n".join(lines).strip()
     text = _collapse_delimiter_and_repeat_lines(text)
+    # Letter strip-tokens only (Decision 5.3) — not a blanket CV/prior employer scrub.
     text = _scrub_self_introduction_draft(text, strip_tokens)
     text = _strip_letter_chrome_from_draft(text)
     text = _third_person_subject_to_first(text).strip()
@@ -352,10 +367,13 @@ def _build_self_introduction_prompt(
         "Do not write a letter-to-employer form or a cover letter to an employer.",
         "Do not include standard letter endings/chrome (thanks, regards, sign-offs).",
         "Do not use placeholders.",
+        "Do not include assistant chrome or letter-to-employer tone "
+        "(for example: 'Here is your updated text', 'Feel free to adjust', "
+        "looking forward to hearing from you, well-suited for this role).",
         "Output ONLY the updated text (no preamble).",
     ]
     if preserve:
-        parts.append(_PRESERVE_INSTRUCTION)
+        parts.append(_SELF_INTRODUCTION_PRESERVE_INSTRUCTION)
         parts.append(f"PRIOR COMMITTED SELF-INTRODUCTION:\n{prior or '(none)'}")
     if cv_text.strip():
         parts.append(f"CV TEXT:\n{cv_text.strip()}")
@@ -522,13 +540,16 @@ def _prepare_voice(
     set_progress_phase(block_id, PHASE_ASSEMBLING_CORPUS)
     pairs = _voice_letters(db_path, profile, lang, since)
     # Insufficient = no letters in set, or nothing left after strip (no char-count floor).
+    # Status-only: soft_note carries canonical sorry; draft is never the sorry string.
+    # Generate → empty draft; Update → keep committed base (Decision 11).
     usable = [text for _, text in pairs if text.strip()]
     if not usable:
-        draft = SORRY
+        draft = prior if mode == "update" else ""
         return {
             "draft": draft,
             "committed": prior,
             "diff_html": render_portrait_diff_html(prior, draft),
+            "soft_note": SORRY,
         }
     preserve = mode == "update"
     prompt = _build_voice_prompt(
@@ -570,8 +591,55 @@ def _prepare_self_introduction(
     soft_note = ""
     if had_letters_before_prep and not accents:
         soft_note = "Letter accents were skipped after prep; continuing on CV and Have."
-    cv_text = _cv_text(profile)
+    cv_path = cv_file_path(profile)
+    # ADR-0006 S8 Empty B: ImportError from missing PDF tooling on an existing
+    # .pdf is a distinct failure-to-read (not silent empty). Omit CV; same Have
+    # gate as Empty A. Absent/non-file .pdf never reaches extract → Empty A.
+    pdf_tooling_missing = False
+    try:
+        cv_text = _cv_text(profile)
+    except ImportError:
+        if os.path.isfile(cv_path) and cv_path.lower().endswith(".pdf"):
+            pdf_tooling_missing = True
+            cv_text = ""
+        else:
+            raise
     have = _skills_have(profile)
+    # ADR-0006 S8 Empty / Failure: empty, missing, or unusable CV of any kind
+    # (PDF with no text layer, empty plain text, missing path, tooling gap, etc.).
+    # Usable Have → omit CV and continue (soft note allowed for .pdf). No Have →
+    # refuse; do not invent CV wording and do not run OCR.
+    if not cv_text.strip():
+        if not have:
+            # ADR-0006 S8 Failure B: existing .pdf + missing tooling → refuse with
+            # tooling cue (Failure A keeps the generic empty/unusable wording).
+            if pdf_tooling_missing:
+                raise SelfIntroductionPrepareError(
+                    _self_introduction_hard_fail_message(
+                        mode,
+                        "PDF tooling is missing and there are no Have skills to continue with",
+                    )
+                )
+            raise SelfIntroductionPrepareError(
+                _self_introduction_hard_fail_message(
+                    mode,
+                    "CV has no usable extractable text and there are no Have "
+                    "skills to continue with",
+                )
+            )
+        if pdf_tooling_missing:
+            soft_note = _join_soft_notes(
+                soft_note,
+                "CV was skipped (PDF tooling is missing); continuing on Have",
+            )
+        elif os.path.isfile(cv_path) and cv_path.lower().endswith(".pdf"):
+            # Empty A PDF soft note: only when an existing .pdf was read and
+            # returned empty (no usable text layer). Absent/non-file .pdf paths
+            # share Empty A continue-on-Have but must not claim a text-layer skip.
+            soft_note = _join_soft_notes(
+                soft_note,
+                "CV was skipped (no extractable text); continuing on Have",
+            )
     preserve = mode == "update"
     set_progress_phase("portrait", PHASE_FITTING_CONTEXT)
     accents, fit_note = fit_self_introduction_accents(

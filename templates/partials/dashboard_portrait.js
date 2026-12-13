@@ -33,6 +33,7 @@
                     bootstrapBlockState[blockId] = {
                         committed: editor ? editor.value : '',
                         draftPending: false,
+                        softNote: '',
                     };
                 }
                 return bootstrapBlockState[blockId];
@@ -57,19 +58,27 @@
                     const editor = card.querySelector('.block-editor');
                     const status = card.querySelector('.block-status');
                     const saveBtn = card.querySelector('.btn-block-save');
+                    const discardBtn = card.querySelector('.btn-block-discard');
                     const state = _blockState(id);
                     if (!editor || !status) return;
                     if (state.draftPending) {
-                        status.textContent = 'Review draft — edit if needed, then Save';
+                        const soft_note = (state.softNote || '').trim();
+                        const review = 'Review draft — edit if needed, then Save';
+                        status.textContent = soft_note ? `${soft_note} ${review}` : review;
+                    } else if ((state.softNote || '').trim()) {
+                        // Prefer soft_note over dirty/"Unsaved edits" (ADR-0003 S5/S6:
+                        // Generate insufficient empties body while committed may stay
+                        // non-empty — status must stay canonical sorry, not dirty chrome).
+                        status.textContent = state.softNote.trim();
                     } else if (editor.value !== state.committed) {
                         status.textContent = 'Unsaved edits';
                     } else {
                         status.textContent = state.committed.trim() ? 'Saved' : '';
                     }
-                    if (saveBtn) {
-                        const dirty = Boolean(editor.value.trim()) && editor.value !== state.committed;
-                        saveBtn.disabled = !dirty;
-                    }
+                    // Discard enablement mirrors Save (ADR-0009).
+                    const dirty = Boolean(editor.value.trim()) && editor.value !== state.committed;
+                    if (saveBtn) saveBtn.disabled = !dirty;
+                    if (discardBtn) discardBtn.disabled = !dirty;
                 });
                 if (portraitEditor) {
                     const state = _blockState('portrait');
@@ -227,6 +236,7 @@
                         const accepted = Boolean(state.draftPending);
                         state.committed = data.text || editor.value;
                         state.draftPending = false;
+                        state.softNote = '';
                         if (diffWrap) diffWrap.classList.add('hidden');
                         if (diff) diff.innerHTML = '';
                         if (status) status.textContent = 'Saved';
@@ -244,12 +254,18 @@
                         }
                     } else {
                         const draft = data.draft || '';
+                        const soft_note = (data.soft_note || '').trim();
+                        state.softNote = soft_note;
                         editor.value = draft;
-                        // Accept-ready only when a real draft arrived (ADR-0008:
-                        // insufficient/skip must not set draftPending on empty).
-                        state.draftPending = Boolean(draft.trim());
+                        // Accept-ready only when a real draft arrived that differs from
+                        // committed (ADR-0008 empty/skip; ADR-0003 Update keep-base
+                        // insufficient is status-only — not accept-ready when unchanged).
+                        state.draftPending = Boolean(draft.trim())
+                            && draft !== state.committed;
                         if (!state.draftPending && status) {
-                            status.textContent = data.error
+                            // soft_note alone when prepare continued without an accept-ready draft
+                            status.textContent = soft_note
+                                || data.error
                                 || 'Insufficient corpus — nothing to accept';
                         }
                         if (diff && diffWrap) {
@@ -302,6 +318,24 @@
 
             function bootstrapBlockSave(btnEl) {
                 return _bootstrapBlockAction(btnEl, 'save');
+            }
+
+            function bootstrapBlockDiscard(btnEl) {
+                const blockId = _blockIdFromButton(btnEl);
+                const editor = _blockEditor(blockId);
+                if (!editor) return;
+                if (!window.confirm('Discard unsaved changes on this block?')) {
+                    return;
+                }
+                const state = _blockState(blockId);
+                editor.value = state.committed || '';
+                state.draftPending = false;
+                state.softNote = '';
+                const diffWrap = _blockDiffWrap(blockId);
+                const diff = _blockDiff(blockId);
+                if (diffWrap) diffWrap.classList.add('hidden');
+                if (diff) diff.innerHTML = '';
+                updatePortraitStatus();
             }
 
             async function bootstrapBlockCopy(btnEl) {

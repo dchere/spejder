@@ -44,3 +44,4 @@
             a { color: #0a58ca; word-break: break-all; }
             .hidden { display: none; }
             .empty { background: #fff; border: 1px dashed #ccc; border-radius: 10px; padding: 12px; margin: 0; }
+            .brand-mark { width: 36px; height: 36px; object-fit: contain; flex: 0 0 auto; display: block; }

@@ -5,6 +5,7 @@
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <meta name="spejder-report-mtime" content="{{ report_mtime }}" />
         <title>{{title}}</title>
+        <link rel="icon" type="image/png" href="/static/favicon.png" />
         <style>
             {% include "partials/dashboard_chrome.css" %}
             .skill-tag-btn { cursor: pointer; }
@@ -24,7 +25,7 @@
                 margin: -12px -24px 0;
                 padding: 12px 24px 0;
             }
-            .page-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 8px; }
+            .page-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 8px; }
             .page-header h1 { margin-top: 0; margin-bottom: 0; flex: 0 1 auto; min-width: 0; }
             /* Same flex row as the title (right-aligned); keeps toolbar buttons from shifting. */
             .sync-inbox-status { flex: 1 1 auto; min-width: 0; font-size: 12px; color: #555; text-align: right; line-height: 1.35; }
@@ -77,6 +78,7 @@
     <body>
         <div class="dashboard-sticky-chrome">
             <div class="page-header">
+                <img class="brand-mark" src="/static/brand-mark.png" alt="" width="36" height="36" />
                 <h1>{{title}}</h1>
                 <div id="sync-inbox-status" class="sync-inbox-status" aria-live="polite"></div>
             </div>
@@ -130,8 +132,8 @@
                 <button type="button" id="btn-delete-selected" class="delete-skill-btn" disabled onclick="deleteSelectedSkills(this)" title="Delete = remove without teaching">Delete selected</button>
                 {% endif %}
                 <div class="skills-bulk-bar-end">
-                    <button type="button" id="btn-sync-from-cv" class="skills-sync-btn" onclick="syncSkillsFromCv(this)" title="Extract skills from your CV (default_cv_path) and merge into Have">Sync from CV</button>
-                    <span id="skills-sync-status" class="skills-sync-status" aria-live="polite"></span>
+                    <button type="button" id="btn-sync-from-cv" class="skills-sync-btn" onclick="syncSkillsFromCv(this)" title="Extract skills from your CV (default_cv_path) and merge into Have"{% if not sync_from_cv_enabled %} disabled{% endif %}>Sync from CV</button>
+                    <span id="skills-sync-status" class="skills-sync-status" aria-live="polite">{% if not sync_from_cv_enabled and sync_from_cv_hint %}{{ sync_from_cv_hint }}{% endif %}</span>
                 </div>
             </div>
             <div class="skills-table-scroll">
@@ -162,6 +164,7 @@
                     <button class="portrait-btn btn-block-generate" type="button" onclick="bootstrapBlockGenerate(this)">Generate</button>
                     <button class="portrait-btn btn-block-update" type="button" {% if not block.update_enabled %}disabled aria-description="{{ block.update_hint }}"{% endif %} onclick="bootstrapBlockUpdate(this)">Update</button>
                     <button class="portrait-btn portrait-save-btn btn-block-save" type="button" {% if not block.save_enabled %}disabled{% endif %} onclick="bootstrapBlockSave(this)">Save</button>
+                    <button class="portrait-btn btn-block-discard" type="button" {% if not block.discard_enabled %}disabled{% endif %} onclick="bootstrapBlockDiscard(this)">Discard</button>
                     <button class="portrait-btn btn-block-copy" type="button" onclick="bootstrapBlockCopy(this)">Copy</button>
                     <span class="portrait-status block-status" aria-live="polite"></span>
                 </div>
@@ -564,7 +567,19 @@
 
             document.addEventListener('DOMContentLoaded', async () => {
                 await initPageReportMtime();
-                initTabFromUrl();
+                // ADR-0011: load Profile path-validity before tab choice so startup
+                // can land on Profile when path problems exist.
+                if (typeof refreshProfileFromServer === 'function') {
+                    await refreshProfileFromServer();
+                }
+                if (
+                    typeof profileSessionShouldOpenFirst === 'function'
+                    && profileSessionShouldOpenFirst()
+                ) {
+                    setMode('profile');
+                } else {
+                    initTabFromUrl();
+                }
                 applyShowHiddenFilter();
                 refreshCounts();
             });

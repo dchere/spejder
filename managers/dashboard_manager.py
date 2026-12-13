@@ -299,6 +299,21 @@ def _render_html_dashboard(
             )
     textarea_portrait_text = embed_portrait_for_textarea(portrait_text)
 
+    # Skills sync-from-CV chrome from Profile readiness flags only (ADR-0011).
+    sync_from_cv_enabled = False
+    sync_from_cv_hint = ""
+    if runtime_profile is not None:
+        from spejder.managers.profile_editor import (
+            profile_path_readiness,
+            skills_sync_from_cv_chrome,
+        )
+
+        _sync_chrome = skills_sync_from_cv_chrome(
+            profile_path_readiness(runtime_profile)
+        )
+        sync_from_cv_enabled = bool(_sync_chrome.get("enabled"))
+        sync_from_cv_hint = html_lib.escape(str(_sync_chrome.get("hint") or ""))
+
     template = jinja_env.get_template("dashboard.html")
     content = template.render(
         title=html_lib.escape(title),
@@ -325,6 +340,8 @@ def _render_html_dashboard(
         skills_table_html=skills_table_html,
         companies_table_html=companies_table_html,
         skills_empty_added_at_sort=SKILLS_EMPTY_ADDED_AT_SORT,
+        sync_from_cv_enabled=sync_from_cv_enabled,
+        sync_from_cv_hint=sync_from_cv_hint,
         portrait_text=textarea_portrait_text,
         has_portrait=bool(portrait_text.strip()),
         bootstrap_blocks=bootstrap_blocks,

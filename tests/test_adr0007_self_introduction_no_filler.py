@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import re
 import tempfile
 import threading
 import unittest
@@ -37,6 +38,8 @@ SI_BLOCK = "portrait"
 KNOWN_FILLER_SUCCESS_PROSE = (
     "I work broadly across roles and collaborate with teams."
 )
+# ADR-0007 S1 Success/Conflict: baseline person-claim/fact F in prior Self-introduction.
+BASELINE_FACT_F = "BASELINE_FACT_F_MARKER"
 PERSON_TRUTH_P = "PERSON_TRUTH_P"
 CONFLICT_CLAIM_Q = "CONFLICT_CLAIM_Q"
 EMPLOYER_E = "EmployerEvilE"
@@ -327,20 +330,34 @@ class _Adr0007Case(unittest.TestCase):
 
 class Adr0007S1SelfIntroductionHardFailVsSliceSkipTest(_Adr0007Case):
     def test_adr0007_s1_success_update_day_window_no_filler(self):
-        """ADR-0007 S1 Success: SI Update prior+CV+Have+day accents; no filler; bump date."""
+        """ADR-0007 S1 Success: Update retains baseline F; prefer-structure instructions; no filler."""
         profile = self._profile("da")
         bp = _bootstrap()
         d = date(2026, 5, 10)
-        _write(self.portrait_path, "Prior self-introduction")
+        # Reviewed structure/sectioning + baseline person-claim F (new sources do not require removing F).
+        prior_si = (
+            "Background\n"
+            f"{BASELINE_FACT_F} is my reviewed person-truth.\n"
+            "\n"
+            "Experience\n"
+            "I build APIs and collaborate across teams."
+        )
+        _write(self.portrait_path, prior_si)
         bp.set_last_generated_day(SI_BLOCK, profile, d)
         bp.save_block_text("reflection", profile, "Reflection stays")
         bp.save_block_text("voice:da", profile, "Voice stays")
         self._seed_si_corpus_with_accents_and_excluded(profile, d)
 
-        llm = _mock_llm("Accepted self-introduction")
+        # Large rewrite OK when SI shape holds — retain F; do not require structure identity.
+        accepted = (
+            f"I build APIs across teams. {BASELINE_FACT_F} is my reviewed person-truth. "
+            "I collaborate widely."
+        )
+        llm = _mock_llm(accepted)
         result = bp.prepare_update(SI_BLOCK, self.db_path, profile, llm)
         prompt = self._prompt(llm)
-        self.assertIn("Prior self-introduction", prompt)
+        self.assertIn(prior_si.splitlines()[0], prompt)
+        self.assertIn(BASELINE_FACT_F, prompt)
         self.assertIn("Senior Python engineer", prompt)
         self.assertIn("python", prompt.lower())
         self.assertIn(ACCENT_ON_OR_AFTER, prompt)
@@ -349,15 +366,108 @@ class Adr0007S1SelfIntroductionHardFailVsSliceSkipTest(_Adr0007Case):
         self.assertNotIn("SI_NEW_FEEDBACK_MARKER", prompt)
         self.assertNotIn("SI_OLD_FEEDBACK_MARKER", prompt)
         self.assertNotIn(RAW_LETTER_ONLY, prompt)
-        self.assertRegex(prompt, r"(?i)preserve|minimal")
+        # Instruction block only — prefer prior structure + keep baseline F (not corpus matches).
+        instruction = prompt
+        for marker in (
+            "CV TEXT:",
+            "SKILLS I HAVE",
+            "PROCESSED LETTER ACCENTS:",
+            "PRIOR COMMITTED SELF-INTRODUCTION:",
+        ):
+            if marker in instruction:
+                instruction = instruction.split(marker, 1)[0]
+        self.assertRegex(
+            instruction,
+            r"(?i)(?:prefer|keep|preserve).{0,100}(?:structure|sectioning|section)",
+            msg=(
+                "ADR-0007 S1 Success: Update instructions must prefer prior "
+                "reviewed structure/sectioning"
+            ),
+        )
+        self.assertRegex(
+            instruction,
+            r"(?i)(?:(?:do not|don't|never)\s+omit|keep|retain|preserve).{0,120}"
+            r"(?:baseline|person[- ]claims?|person[- ]truths?)",
+            msg=(
+                "ADR-0007 S1 Success: Update instructions must keep baseline "
+                "person-claims/facts F when new sources do not require removal"
+            ),
+        )
+        self.assertIn(
+            BASELINE_FACT_F,
+            result["draft"],
+            msg="ADR-0007 S1 Success: accept-ready draft retains baseline fact F",
+        )
         self.assertIn("diff-line", result["diff_html"])
         self.assertNotIn(KNOWN_FILLER_SUCCESS_PROSE, result["draft"])
-        bp.accept_block(SI_BLOCK, profile, "Accepted self-introduction")
-        self.assertEqual(bp.load_block_text(SI_BLOCK, profile), "Accepted self-introduction")
+        bp.accept_block(SI_BLOCK, profile, result["draft"])
+        self.assertEqual(bp.load_block_text(SI_BLOCK, profile), result["draft"])
+        self.assertIn(BASELINE_FACT_F, bp.load_block_text(SI_BLOCK, profile))
         self.assertGreater(bp.last_generated_day(SI_BLOCK, profile), d)
         _assert_no_filler_shown_or_saved(self, bp, profile, result["draft"])
         self.assertEqual(bp.load_block_text("reflection", profile), "Reflection stays")
         self.assertEqual(bp.load_block_text("voice:da", profile), "Voice stays")
+
+    def test_adr0007_s1_conflict_update_omits_baseline_f_still_accept_ready(self):
+        """ADR-0007 S1 Conflict: Update omits F without source cause → accept-ready; diff shows gone."""
+        profile = self._profile("da")
+        bp = _bootstrap()
+        d = date(2026, 5, 10)
+        prior_si = (
+            "Background\n"
+            f"{BASELINE_FACT_F} is my reviewed person-truth.\n"
+            "\n"
+            "Experience\n"
+            "I build APIs and collaborate across teams."
+        )
+        _write(self.portrait_path, prior_si)
+        bp.set_last_generated_day(SI_BLOCK, profile, d)
+        self._seed_si_corpus_with_accents_and_excluded(profile, d)
+
+        # Draft omits F; new sources do not contradict F — not a hard-fail.
+        draft_without_f = "I build APIs and collaborate across teams."
+        llm = _mock_llm(draft_without_f)
+        result = bp.prepare_update(SI_BLOCK, self.db_path, profile, llm)
+        self.assertTrue(
+            (result.get("draft") or "").strip(),
+            msg="ADR-0007 S1 Conflict: draft that omits F without source cause stays accept-ready",
+        )
+        self.assertFalse(
+            bool(result.get("error")),
+            msg="ADR-0007 S1 Conflict: Update is not hard-failed solely for omitting F",
+        )
+        self.assertNotIn(
+            BASELINE_FACT_F,
+            result["draft"],
+            msg="ADR-0007 S1 Conflict: fixture draft omits baseline fact F",
+        )
+        self.assertRegex(
+            result["diff_html"],
+            rf'diff-line-del[^>]*>[^<]*{re.escape(BASELINE_FACT_F)}',
+            msg=(
+                "ADR-0007 S1 Conflict: line-level prior-vs-draft diff must show "
+                "baseline fact F as gone"
+            ),
+        )
+        soft_note = " ".join(
+            str(result[key])
+            for key in ("soft_note", "note", "status", "fit_note", "message")
+            if result.get(key)
+        )
+        self.assertNotRegex(
+            soft_note,
+            rf"(?i)(?:omit|drop|remov|gone|miss).{{0,80}}{re.escape(BASELINE_FACT_F)}"
+            r"|(?:baseline|person[- ]claim|person[- ]truth).{0,60}"
+            r"(?:omit|drop|remov|gone|miss)",
+            msg=(
+                "ADR-0007 S1 Conflict: no separate soft_note solely for omitting "
+                "baseline fact F"
+            ),
+        )
+        # Accept path remains available (no hard-fail solely for that omission).
+        bp.accept_block(SI_BLOCK, profile, result["draft"])
+        self.assertEqual(bp.load_block_text(SI_BLOCK, profile), result["draft"])
+        self.assertGreater(bp.last_generated_day(SI_BLOCK, profile), d)
 
     def test_adr0007_s1_conflict_generate_full_accents_no_filler(self):
         """ADR-0007 S1 Conflict: SI Generate full accents; no preserve; no filler; others intact."""

@@ -9,6 +9,7 @@ from spejder.extractors.skill_extractor import _normalize_skill_name
 from spejder.extractors.skill_extractor.user_sync import sync_user_skills
 from spejder.jobs import rescore_active_jobs
 from spejder.llm import LocalLLM
+from spejder.managers.profile_editor import profile_cv_for_use
 from spejder.managers.profile_manager import _toggle_exclusive_profile_skill
 from spejder.server.context import ServerRuntime, get_runtime
 
@@ -109,7 +110,11 @@ def api_skill_unwanted(
 
 @router.post("/api/skill/sync-from-cv")
 def api_skill_sync_from_cv(runtime: ServerRuntime = Depends(get_runtime)):
-    """Merge CV-extracted skills into profile ``user_skills`` (same as CLI sync-user-skills)."""
+    """Merge CV-extracted skills into profile ``user_skills`` (same as CLI sync-user-skills).
+
+    Asks Profile for a last-minute CV re-check / content (ADR-0011). Save’s
+    path-validity gate continues to follow current readiness flags only.
+    """
     if not runtime.cv_skills_sync_lock.acquire(blocking=False):
         return JSONResponse(
             status_code=409,
@@ -121,6 +126,21 @@ def api_skill_sync_from_cv(runtime: ServerRuntime = Depends(get_runtime)):
                 status_code=503,
                 content={"ok": False, "error": "default_model is not configured in profile"},
             )
+        use = profile_cv_for_use(runtime.runtime_profile)
+        if not use.get("ok"):
+            hint = str(use.get("error") or "").strip() or "CV is not readable"
+            readiness = use.get("readiness") or {}
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "ok": False,
+                    "error": hint,
+                    "hint": hint,
+                    "message": hint,
+                    "cv_empty": bool(readiness.get("cv_empty")),
+                },
+            )
+        cv_text = str(use.get("text") or "")
         cv_path = resolve_user_path(
             str(getattr(runtime.runtime_profile, "default_cv_path", None) or "./CV")
         )
@@ -137,6 +157,7 @@ def api_skill_sync_from_cv(runtime: ServerRuntime = Depends(get_runtime)):
                 cv=cv_path,
                 quiet_model=not runtime.cli_verbose,
                 llm=llm,
+                cv_text=cv_text,
             )
         except ValueError as exc:
             return JSONResponse(status_code=503, content={"ok": False, "error": str(exc)})

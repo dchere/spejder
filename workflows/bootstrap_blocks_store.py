@@ -19,6 +19,7 @@ from spejder.workflows.user_portrait import (
 )
 
 UPDATE_HINT = "Generate once first."
+DISCARD_CONFIRM = "Discard unsaved changes on this block?"
 _META_FILENAME = "bootstrap_blocks_meta.json"
 _REFLECTION_REPORT_FILENAME = "reflection_report.txt"
 _META_COVER_FILENAME = "meta_cover.txt"
@@ -106,9 +107,7 @@ def save_meta_cover(profile: AppConfig, text: str) -> None:
     directory = os.path.dirname(os.path.abspath(path))
     if directory:
         os.makedirs(directory, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(
-        dir=directory or None, prefix=".meta-cover-", suffix=".tmp"
-    )
+    fd, tmp_path = tempfile.mkstemp(dir=directory or None, prefix=".meta-cover-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
@@ -255,22 +254,15 @@ def accept_block(block_id: str, profile: AppConfig, text: str) -> None:
         key = _blocks_dir(profile)
         # Peek first: refused accept must leave pending staged for retry.
         pending = _pending_reflection_reports.get(key)
-        report = (
-            pending
-            if pending and pending.strip()
-            else _report_from_visible_reflection(text)
-        )
+        report = pending if pending and pending.strip() else _report_from_visible_reflection(text)
         # ADR-0008: refuse accept that would invent a synthetic interest bucket
         # or bump date without a real technical report.
         if not (report or "").strip():
             raise ValueError(
-                "Reflection accept requires a real technical report; "
-                "no synthetic interest bucket"
+                "Reflection accept requires a real technical report; no synthetic interest bucket"
             )
         if re.search(r"(?i)interest_area\s+general\b", report):
-            raise ValueError(
-                "Reflection accept refused: synthetic interest bucket general"
-            )
+            raise ValueError("Reflection accept refused: synthetic interest bucket general")
         _pending_reflection_reports.pop(key, None)
         save_block_text(block_id, profile, text)
         set_last_generated_day(block_id, profile, date.today())
@@ -292,19 +284,69 @@ def chrome_state(
     block_id: str,
     profile: AppConfig,
     textarea: str = "",
+    draft_pending: bool = False,
 ) -> dict[str, Any]:
     committed = load_block_text(block_id, profile)
     current = textarea if textarea is not None else committed
     has_day = last_generated_day(block_id, profile) is not None
+    # Save: non-empty and differs from committed (Voice Generate-insufficient empty
+    # vs committed stays disabled). Accept-ready draft_pending uses the same rule —
+    # a pending draft that differs is already dirty; empty/sorry drafts are not.
     dirty = bool(current.strip()) and current != committed
+    save_enabled = dirty
     return {
-        "save_enabled": dirty,
+        "save_enabled": save_enabled,
+        "discard_enabled": save_enabled,
+        "draft_pending": bool(draft_pending),
         "copy_text": current,
         "update_enabled": has_day,
         "update_hint": UPDATE_HINT if not has_day else "",
         "generate_enabled": True,
         "visible": True,
         "editable": True,
+    }
+
+
+def discard_block(
+    block_id: str,
+    profile: AppConfig,
+    *,
+    confirm: bool,
+    textarea: str = "",
+    draft_pending: bool = False,
+    soft_note: str = "",
+    diff_html: str = "",
+) -> dict[str, Any]:
+    """Confirm-gated restore of committed textarea; never bumps last-generated (ADR-0009 S3)."""
+    if not confirm:
+        chrome = chrome_state(
+            block_id,
+            profile,
+            textarea=textarea,
+            draft_pending=draft_pending,
+        )
+        return {
+            **chrome,
+            "confirm_copy": DISCARD_CONFIRM,
+            "textarea": textarea,
+            "draft_pending": bool(draft_pending),
+            "soft_note": soft_note,
+            "diff_html": diff_html,
+        }
+    committed = load_block_text(block_id, profile)
+    chrome = chrome_state(
+        block_id,
+        profile,
+        textarea=committed,
+        draft_pending=False,
+    )
+    return {
+        **chrome,
+        "confirm_copy": DISCARD_CONFIRM,
+        "textarea": committed,
+        "draft_pending": False,
+        "soft_note": "",
+        "diff_html": "",
     }
 
 
