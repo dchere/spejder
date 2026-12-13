@@ -3,6 +3,9 @@
 **Purpose:**
 Per-job text enrichment: translation, description generation, skill materialization. `job_enrichment.py` is a **facade**; logic lives in focused submodules.
 
+**Landing-page harvest (enrichment skip):**
+Sync / `process-inbox` skip skill materialize and missing-description generation for viewed non-pipeline jobs (not applied/interview/stopped). Soft-hidden jobs stay in enrichment scope (`hidden` alone is not a skip). Batch enrichment re-checks scope live before each page/LLM call so mid-sync view/dismiss skips expensive work. CLI `refresh-descriptions` is unchanged.
+
 **Submodules:**
 - `job_translation.py` — `make_translate_job_entry_for_storage`
 - `job_text_enrichment.py` — `_enrich_raw_text_with_position_page`, `_build_title_fields`, `_resolve_title_and_place` (spaced ` - ` or trailing `i City` title suffix; not `Social- og`-style hyphens). When `place` is missing and trailing `i City` is parsed, the display title is retained in full and only `place` is filled. Skill materialize calls enrichment with `include_summary=False` and `prefer_page=True` (substantial page ≳800 chars drops listing raw that is mostly duplicated by the scrape; title presence dedupe via `text_prepend`). Description / display paths keep default `include_summary=True`. Page append reserves ≤3000 chars so end-truncation does not cut the page tail.

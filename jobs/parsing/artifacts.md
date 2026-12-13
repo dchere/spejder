@@ -24,6 +24,8 @@
 - **Overlay:** profile `career_alert_artifacts_dir` (default `./career_alert_artifacts`), resolved via `resolve_user_path`. Dotfiles (e.g. `.synth_budget.json`) are not loaded as recipes.
 - Overlay **overrides** the same `id` as shipped
 - Disable via profile `career_alert_artifacts_disabled` (ids); CLI `disable`/`enable` mutates that list
+- Opt-in synthesis: `career_alert_synth_enabled` in profile
+- `promote-career-alert-artifact` copies an overlay recipe into the package shipped tree (maintainer/checkout write); drops the overlay file unless `--keep-overlay`
 - **Load rule:** `load_artifacts(overlay_dir=None)` / `extract_job_entries` without `artifacts_dir` → **shipped only**. Overlay merges only when `artifacts_dir` / profile dir is passed (ingest, CLI list/disable/enable).
 
 ## Schema (v1)

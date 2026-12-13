@@ -5,6 +5,9 @@ Accepted scenarios: [ADR-0011](../docs/adr/0011-profile-path-validity-ownership-
 **Purpose:**
 Generate HTML dashboards for the reporting modules.
 
+**Landing-page harvest (tab internals / badges / LIMIT L):**
+Renderer owns SSR badges and list-size: R/NR split form `n + k/N` vs `(n+k)/N`, Applied/Interview/Stopped `(n+k)`, Profile LIMIT `L` via `slice_triage_by_non_hidden_limit`. Merge modal, Promote/Avoid chrome, and Companies columns: `dashboard_companies_table.py` + `workflows/company_catalog.md`. Full operator dump: `workflows/dashboard.md`.
+
 **Context:**
 Used to summarize and render job offers into presentable HTML files.
 

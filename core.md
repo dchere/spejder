@@ -14,6 +14,25 @@ Central, lightweight utilities for generalized execution behaviors, logging, pro
 - `workspace_root()` — absolute workspace anchor (`SPEJDER_WORKSPACE` or cwd)
 - `resolve_user_path(path)` — resolve relative paths against workspace root; leave absolute paths unchanged
 
+**Workspace paths (landing-page harvest; not a README two-layout encyclopedia):**
+
+Default: clone the product and treat that folder as the project directory — create `inbox/` / `outbox/` next to `profile.json`, `pip install -r requirements.txt`, run `python3 -m cli …` from the repo root. Relative paths (`--profile`, `--db`, `--inbox`, `--report-dir`, …) resolve against that project directory (cwd, or `SPEJDER_WORKSPACE` if set).
+
+Nested case (one sentence): when the package lives inside a larger project folder, run from that parent with `pip install -r spejder/requirements.txt` and `python3 -m spejder.cli`.
+
+```text
+my-project/          # project directory (clone root by default)
+  profile.json
+  jobs.db
+  inbox/
+  outbox/
+  spejder/           # only when nested inside a larger workspace
+```
+
+```bash
+export SPEJDER_WORKSPACE=/path/to/my-project   # optional override
+```
+
 **Context:**
 - Used by all modules that need standard logging steps or need to load config dynamically.
 - `load_profile` returns the Pydantic `AppConfig` class objects standardizing configurations project-wide.

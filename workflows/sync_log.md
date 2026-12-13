@@ -6,6 +6,9 @@ Append-only sync event log for GUI background sync and `process-inbox`. Operator
 **Default path:**
 `{report_dir}/sync.log` (typically `./outbox/sync.log`). Constant `SYNC_LOG_NAME = "sync.log"`. Helper `default_sync_log_path(report_dir)`. No profile field; callers may pass an explicit absolute `sync_log_path` (tests / `GuiSyncContext`). Because `serve_gui` mounts `report_dir` as FastAPI `StaticFiles`, the default file is also reachable in the browser as `/sync.log` on the GUI host/port (operational stage/progress text, not secrets; default bind is often localhost).
 
+**Landing-page harvest:**
+Sync progress: `{report_dir}/sync.log` (also `/sync.log` while serving) and terminal lines starting with `sync `. During inbox ingest the GUI may show estimated minutes left (per-position upsert timing; no percent); skills/descriptions ETA works the same way for their stages.
+
 **API:**
 - `SyncRunLog.open(path, *, echo_stdout=True) -> SyncRunLog | _NullSyncRunLog` — creates parent dirs; empty path → Null (no warning); on `OSError` prints one stderr warning then returns Null (never raises into sync). Default **echoes** each event to stdout; pass `echo_stdout=False` for file-only (tests).
 - `SyncRunLog(handle, path, *, echo_stdout=True, console_write=None)` — stores the echo flag; optional `console_write(line)` callable for tests (default `print(..., flush=True)`).
