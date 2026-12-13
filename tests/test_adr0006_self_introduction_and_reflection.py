@@ -399,25 +399,37 @@ KNOWN_FILLER_ACCENT_SLICE = (
     "I work broadly across roles and collaborate with teams."
 )
 
-# S3 Conflict (keep-original): distinct letters kept into merge as English path.
-KEEP_EN_MARKER = "KEEP_ORIGINAL_EN_MARKER"
-KEEP_UK_MARKER = "KEEP_ORIGINAL_UK_MARKER"
-KEEP_LOWCONF_MARKER = "KEEP_ORIGINAL_LOWCONF_MARKER"
+# S3 Conflict (EN keep / omit): language-gate outcomes into the SI accent feed.
+KEEP_EN_MARKER = "KEEP_EN_AT_THRESHOLD_MARKER"
+OMIT_UK_MARKER = "OMIT_UK_NON_CONFIGURED_MARKER"
+OMIT_LOWCONF_MARKER = "OMIT_LOWCONF_BELOW_THRESHOLD_MARKER"
 KEEP_EN_LETTER = (
     f"I delivered multi-region failover {KEEP_EN_MARKER}.\n"
     f"Email {PREP_CONTACT}."
 )
-KEEP_UK_LETTER = (
-    f"Я побудував розподілені системи {KEEP_UK_MARKER}.\n"
+OMIT_UK_LETTER = (
+    f"Я побудував розподілені системи {OMIT_UK_MARKER}.\n"
     f"Email {PREP_CONTACT}."
 )
-KEEP_LOWCONF_LETTER = (
-    f"Jeg arbejdede med observability {KEEP_LOWCONF_MARKER}.\n"
+OMIT_LOWCONF_LETTER = (
+    f"Jeg arbejdede med observability {OMIT_LOWCONF_MARKER}.\n"
     f"Email {PREP_CONTACT}."
 )
-# Other letter that still translates (row: "other letters may still translate").
+# Other letter that still translates (row: "other letters may still keep or translate").
 KEEP_SIBLING_DA_RAW = "Jeg automatiserede release-tog KEEP_SIBLING_DA_MARKER"
 KEEP_SIBLING_DA_EN = "I automated the release train KEEP_SIBLING_EN_MARKER"
+# S3 Conflict: CV / prior SI employer must survive; letter employer is scrubbed.
+E_CV_EMPLOYER = "PriorEmployerEcv"
+E_LETTER_EMPLOYER = "LetterOnlyEmployerEl"
+# S4 Success: multilingual assistant/instruction chrome (same class as English samples).
+ASSISTANT_CHROME_DA = "Her er din opdaterede tekst"
+ASSISTANT_CHROME_DE = "Hier ist dein aktualisierter Text"
+ASSISTANT_CHROME_FR = "Voici votre texte mis à jour"
+_S4_MULTILINGUAL_ASSISTANT_CHROME_SAMPLES = (
+    ASSISTANT_CHROME_DA,
+    ASSISTANT_CHROME_DE,
+    ASSISTANT_CHROME_FR,
+)
 
 # S3 Conflict (mixed-within-letter): one letter mixes configured-source + English lines.
 MIXED_DA_LINE = "Jeg bygger skalérbare APIer MIXED_DA_MARKER"
@@ -438,9 +450,9 @@ def _patch_content_aware_detector(default_lang: str = "en", default_conf: float 
     def _predict(sample, k=1):
         del k
         text = str(sample or "").replace("\n", " ")
-        if KEEP_LOWCONF_MARKER in text:
+        if OMIT_LOWCONF_MARKER in text:
             return (["__label__da"], [0.3])
-        if KEEP_UK_MARKER in text or "Я " in text:
+        if OMIT_UK_MARKER in text or "Я " in text:
             return (["__label__uk"], [0.95])
         if KEEP_EN_MARKER in text and "Jeg " not in text and "MIXED_DA" not in text:
             return (["__label__en"], [0.95])
@@ -512,7 +524,14 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
 
         llm = MagicMock()
         llm.generate.side_effect = _generate
-        result = bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
+        # Fixture: confident English LID (≥ threshold) so seeded accents reach
+        # merge after empty-LID omit gate (same as soft-scrub Failure).
+        detector_p = _patch_confident_detector(lang="en", confidence=0.95)
+        detector_p.start()
+        try:
+            result = bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
+        finally:
+            detector_p.stop()
         prompt = self._prompt(llm)
         # Prep must feed processed letter accents (person themes) while stripping
         # contacts/employer from the prep feed — not omit accents entirely.
@@ -677,47 +696,6 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
             msg="ADR-0006 S3 Success: raw non-English letter body must not remain after translate",
         )
 
-        # Soft scrub (hygiene only): contacts/employer gone; short function words survive;
-        # no mid-word holes; soft scrub is not role-fragment primary processing.
-        self.assertNotIn(PREP_CONTACT, accent_feed)
-        self.assertNotIn(PREP_EMPLOYER, accent_feed)
-        for token in ("I", "am", "to", "of", "a", "the", "with", "my"):
-            self.assertRegex(
-                accent_feed,
-                rf"(?i)\b{re.escape(token)}\b",
-                msg=(
-                    "ADR-0006 S3 Success: soft scrub must not wipe short function "
-                    f"words ({token})"
-                ),
-            )
-        self.assertIn(
-            "leadership",
-            accent_feed,
-            msg=(
-                "ADR-0006 S3 Success: soft scrub must not punch mid-word holes in "
-                "unrelated words (leadership)"
-            ),
-        )
-        self.assertNotIn(
-            " ership",
-            accent_feed.lower(),
-            msg="ADR-0006 S3 Success: soft scrub must not leave mid-word hole ' ership'",
-        )
-        without_leadership = re.sub(
-            r"leadership", "", accent_feed, flags=re.IGNORECASE
-        ).lower()
-        self.assertNotIn(
-            "ership",
-            without_leadership,
-            msg="ADR-0006 S3 Success: soft scrub must not leave orphan 'ership' from leadership",
-        )
-        # Soft scrub does not strip role strings as its job — meta-cover (post soft scrub)
-        # may still name the applied-for role; quality mine owns omitting it from the feed.
-        load_meta = getattr(bp, "load_meta_cover", None)
-        meta_cover = ""
-        if callable(load_meta):
-            # Accept stages pending meta-cover; peek after accept below as well.
-            meta_cover = str(load_meta(profile) or "")
         # Merge one-by-one into a meta-cover: dedupe stock; keep unique constructions
         # visible via quality-mined person-claims accent feed.
         self.assertLessEqual(
@@ -774,6 +752,14 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
                 "from the accent feed"
             ),
         )
+        self.assertNotIn(
+            PREP_CONTACT,
+            accent_feed,
+            msg=(
+                "ADR-0006 S3 Success: always quality-mine must omit contacts "
+                "from the accent feed"
+            ),
+        )
         self.assertNotRegex(
             accent_feed,
             r"(?s)\S.+\n\n---\n\n\S",
@@ -786,21 +772,80 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
         draft = result["draft"]
         bp.accept_block(SI_BLOCK, profile, draft)
         text = bp.load_block_text(SI_BLOCK, profile)
-        if callable(load_meta):
-            meta_cover = str(load_meta(profile) or "")
-        if meta_cover.strip():
-            # Soft scrub keeps applied-for role in meta-cover; quality mine drops it
-            # from the accent feed (above). Soft scrub still strips contacts/employer.
-            self.assertIn(
-                PREP_ROLE,
+        # Soft scrub hygiene on required non-empty meta-cover / letter-prep
+        # (not optional getattr; not post–quality-mine accent feed).
+        from spejder.workflows.bootstrap_blocks_store import load_meta_cover
+
+        meta_cover = load_meta_cover(profile)
+        self.assertTrue(
+            meta_cover.strip(),
+            msg=(
+                "ADR-0006 S3 Success: soft scrub hygiene requires a non-empty "
+                "persisted meta-cover / letter-prep path"
+            ),
+        )
+        # Soft scrub keeps applied-for role in meta-cover; quality mine drops it
+        # from the accent feed (above). Soft scrub still strips contacts/employer.
+        self.assertIn(
+            PREP_ROLE,
+            meta_cover,
+            msg=(
+                "ADR-0006 S3 Success: soft scrub must not strip role strings as "
+                "its job (quality mine owns omitting applied-for roles)"
+            ),
+        )
+        self.assertNotIn(
+            PREP_CONTACT,
+            meta_cover,
+            msg=(
+                "ADR-0006 S3 Success: soft scrub strips contacts from the "
+                "meta-cover / letter-prep path"
+            ),
+        )
+        self.assertNotIn(
+            PREP_EMPLOYER,
+            meta_cover,
+            msg=(
+                "ADR-0006 S3 Success: soft scrub strips employer from the "
+                "meta-cover / letter-prep path"
+            ),
+        )
+        for token in ("I", "am", "to", "of", "a", "the", "with", "my"):
+            self.assertRegex(
                 meta_cover,
+                rf"(?i)\b{re.escape(token)}\b",
                 msg=(
-                    "ADR-0006 S3 Success: soft scrub must not strip role strings as "
-                    "its job (quality mine owns omitting applied-for roles)"
+                    "ADR-0006 S3 Success: soft scrub must not wipe short function "
+                    f"words on meta-cover / letter-prep ({token})"
                 ),
             )
-            self.assertNotIn(PREP_CONTACT, meta_cover)
-            self.assertNotIn(PREP_EMPLOYER, meta_cover)
+        self.assertIn(
+            "leadership",
+            meta_cover,
+            msg=(
+                "ADR-0006 S3 Success: soft scrub must not punch mid-word holes in "
+                "unrelated words on meta-cover (leadership)"
+            ),
+        )
+        self.assertNotIn(
+            " ership",
+            meta_cover.lower(),
+            msg=(
+                "ADR-0006 S3 Success: soft scrub must not leave mid-word hole "
+                "' ership' on meta-cover"
+            ),
+        )
+        without_leadership = re.sub(
+            r"leadership", "", meta_cover, flags=re.IGNORECASE
+        ).lower()
+        self.assertNotIn(
+            "ership",
+            without_leadership,
+            msg=(
+                "ADR-0006 S3 Success: soft scrub must not leave orphan 'ership' "
+                "from leadership on meta-cover"
+            ),
+        )
         self.assertRegex(text, r"(?i)\bI\b", msg="ADR-0006 S3 Success: accepted draft first-person")
         self.assertRegex(
             text,
@@ -854,31 +899,22 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
             msg="ADR-0006 S3 Success: accepted draft has no placeholders",
         )
 
-    def test_adr0006_s3_conflict_keep_original_into_merge(self):
-        """ADR-0006 S3 Conflict (keep-original): EN / not-configured / low-conf kept; merge+scrub; EN prose."""
+    def test_adr0006_s3_conflict_english_at_threshold_kept_as_is(self):
+        """ADR-0006 S3 Conflict: EN top label + ≥ threshold → keep as-is into merge; EN prose."""
         from spejder.managers.language_manager.detection import (
             translation_source_language,
         )
 
-        profile = self._profile("da")  # only Danish configured as translation source
+        profile = self._profile("da")
         bp = _bootstrap()
         when = datetime(2026, 5, 10, 12, 0, tzinfo=timezone.utc)
-
         en_job = _insert_applied(
-            self.db_path, "https://example.com/s3-keep-en", company="KeepEnCo"
-        )
-        uk_job = _insert_applied(
-            self.db_path, "https://example.com/s3-keep-uk", company="KeepUkCo"
-        )
-        low_job = _insert_applied(
-            self.db_path, "https://example.com/s3-keep-low", company="KeepLowCo"
+            self.db_path, "https://example.com/s3-en-keep", company="EnKeepCo"
         )
         sibling = _insert_applied(
-            self.db_path, "https://example.com/s3-keep-sibling", company="KeepSibCo"
+            self.db_path, "https://example.com/s3-en-keep-sib", company="EnKeepSibCo"
         )
         _force_cover_letter(self.db_path, en_job, KEEP_EN_LETTER, when)
-        _force_cover_letter(self.db_path, uk_job, KEEP_UK_LETTER, when)
-        _force_cover_letter(self.db_path, low_job, KEEP_LOWCONF_LETTER, when)
         _force_cover_letter(
             self.db_path,
             sibling,
@@ -890,24 +926,19 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
             when,
         )
 
-        translate_calls: list[str] = []
-
         def _fake_translate(text, runtime_profile=None, translation_cache=None, **_kwargs):
             del translation_cache
             body = text or ""
-            translate_calls.append(body)
             source = translation_source_language(
                 " ".join(body.split()),
                 runtime_profile=runtime_profile,
             )
             if source is None:
-                return body  # keep-original / treat-as-English path
-            # Force-translate path for configured source at threshold.
+                return body  # EN at threshold stays as-is (not force-translated)
             out = body
             if "KEEP_SIBLING_DA_MARKER" in out:
                 out = out.replace(KEEP_SIBLING_DA_RAW, KEEP_SIBLING_DA_EN)
-            if KEEP_EN_MARKER in out or KEEP_UK_MARKER in out or KEEP_LOWCONF_MARKER in out:
-                # Would wrongly rewrite kept letters if force-translated.
+            if KEEP_EN_MARKER in out:
                 out = f"FORCE_TRANSLATED({out})"
             return out
 
@@ -933,51 +964,193 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
         prompt = self._prompt(llm)
         self.assertIn("PROCESSED LETTER ACCENTS:", prompt)
         accent_feed = prompt.split("PROCESSED LETTER ACCENTS:\n", 1)[1]
-
-        # Kept into merge as English path (not force-translated, not dropped).
-        for marker in (KEEP_EN_MARKER, KEEP_UK_MARKER, KEEP_LOWCONF_MARKER):
-            self.assertIn(
-                marker,
-                accent_feed,
-                msg=(
-                    "ADR-0006 S3 Conflict (keep-original): that letter’s original text "
-                    f"is kept into the merge as the English path ({marker})"
-                ),
-            )
-            self.assertNotIn(
-                f"FORCE_TRANSLATED(",
-                accent_feed,
-                msg=(
-                    "ADR-0006 S3 Conflict (keep-original): not force-translated "
-                    f"({marker})"
-                ),
-            )
-        # Sibling still translates; merge + scrub still run.
+        self.assertIn(
+            KEEP_EN_MARKER,
+            accent_feed,
+            msg=(
+                "ADR-0006 S3 Conflict (EN keep): that letter’s original text is "
+                "kept as-is into the merge (not force-translated)"
+            ),
+        )
+        self.assertNotIn(
+            "FORCE_TRANSLATED(",
+            accent_feed,
+            msg="ADR-0006 S3 Conflict (EN keep): not force-translated",
+        )
         self.assertIn(
             "KEEP_SIBLING_EN_MARKER",
             accent_feed,
-            msg="ADR-0006 S3 Conflict (keep-original): other letters may still translate",
+            msg="ADR-0006 S3 Conflict (EN keep): other letters may still translate",
         )
-        self.assertNotIn("KEEP_SIBLING_DA_MARKER", accent_feed)
-        self.assertNotIn(
-            PREP_CONTACT,
-            accent_feed,
-            msg="ADR-0006 S3 Conflict (keep-original): merge and scrub still run",
-        )
-
         draft = result["draft"]
         bp.accept_block(SI_BLOCK, profile, draft)
         text = bp.load_block_text(SI_BLOCK, profile)
-        self.assertRegex(
-            text,
-            r"(?i)\bI\b",
-            msg="ADR-0006 S3 Conflict (keep-original): accepted draft first-person",
+        # Soft scrub on letter-prep / meta-cover (post soft scrub, pre–quality-mine
+        # feed). KEEP_EN_LETTER includes PREP_CONTACT — must be gone from meta-cover.
+        from spejder.workflows.bootstrap_blocks_store import load_meta_cover
+
+        meta_cover = load_meta_cover(profile)
+        self.assertTrue(
+            meta_cover.strip(),
+            msg=(
+                "ADR-0006 S3 Conflict (EN keep): merge, soft scrub, and quality mine "
+                "(when meta-cover remains non-empty) still run — meta-cover persisted"
+            ),
+        )
+        self.assertNotIn(
+            PREP_CONTACT,
+            meta_cover,
+            msg=(
+                "ADR-0006 S3 Conflict (EN keep): soft scrub still ran — contact "
+                "scrubbed from the meta-cover / letter-prep path"
+            ),
         )
         self.assertRegex(
             text,
             r"(?is)\bI\b.+\b(the|and|to|of|my|with|across|reliability|products?|teams?)\b",
             msg=(
-                "ADR-0006 S3 Conflict (keep-original): accepted draft English "
+                "ADR-0006 S3 Conflict (EN keep): accepted draft remains English "
+                "first-person free prose"
+            ),
+        )
+
+    def test_adr0006_s3_conflict_omit_non_english_non_configured_below_threshold(self):
+        """ADR-0006 S3 Conflict: non-EN / non-configured / below-threshold → omit from SI accent feed."""
+        from spejder.managers.language_manager.detection import (
+            translation_source_language,
+        )
+
+        profile = self._profile("da")  # only Danish configured as translation source
+        bp = _bootstrap()
+        when = datetime(2026, 5, 10, 12, 0, tzinfo=timezone.utc)
+
+        uk_job = _insert_applied(
+            self.db_path, "https://example.com/s3-omit-uk", company="OmitUkCo"
+        )
+        low_job = _insert_applied(
+            self.db_path, "https://example.com/s3-omit-low", company="OmitLowCo"
+        )
+        sibling = _insert_applied(
+            self.db_path, "https://example.com/s3-omit-sibling", company="OmitSibCo"
+        )
+        _force_cover_letter(self.db_path, uk_job, OMIT_UK_LETTER, when)
+        _force_cover_letter(self.db_path, low_job, OMIT_LOWCONF_LETTER, when)
+        _force_cover_letter(
+            self.db_path,
+            sibling,
+            (
+                f"{KEEP_SIBLING_DA_RAW}\n"
+                f"Email {PREP_CONTACT}.\n"
+                f"I am applying for {PREP_ROLE}."
+            ),
+            when,
+        )
+
+        def _fake_translate(text, runtime_profile=None, translation_cache=None, **_kwargs):
+            del translation_cache
+            body = text or ""
+            source = translation_source_language(
+                " ".join(body.split()),
+                runtime_profile=runtime_profile,
+            )
+            # Production still keep-originals when source is None; Dev must omit.
+            if source is None:
+                return body
+            out = body
+            if "KEEP_SIBLING_DA_MARKER" in out:
+                out = out.replace(KEEP_SIBLING_DA_RAW, KEEP_SIBLING_DA_EN)
+            return out
+
+        def _generate(prompt, max_tokens=0, **_kwargs):
+            del max_tokens, _kwargs
+            if "PROCESSED LETTER ACCENTS:" in prompt:
+                accent = prompt.split("PROCESSED LETTER ACCENTS:\n", 1)[1]
+                return f"I bring cross-team reliability. {accent}"
+            return "I bring cross-team reliability across products."
+
+        llm = MagicMock()
+        llm.generate.side_effect = _generate
+        detector_p = _patch_content_aware_detector()
+        detector_p.start()
+        patchers = _start_translate_patches(_fake_translate)
+        try:
+            result = bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
+        finally:
+            for p in reversed(patchers):
+                p.stop()
+            detector_p.stop()
+
+        prompt = self._prompt(llm)
+        self.assertIn("PROCESSED LETTER ACCENTS:", prompt)
+        accent_feed = prompt.split("PROCESSED LETTER ACCENTS:\n", 1)[1]
+
+        # Then: omitted from SI letter-accent feed — original not kept into merge.
+        for marker in (OMIT_UK_MARKER, OMIT_LOWCONF_MARKER):
+            self.assertNotIn(
+                marker,
+                accent_feed,
+                msg=(
+                    "ADR-0006 S3 Conflict (omit): that letter is omitted from the "
+                    "Self-introduction letter-accent feed (its original text is not "
+                    f"kept into the merge and is not treated as English by default) "
+                    f"({marker})"
+                ),
+            )
+        # Remaining kept/translated letters still merge, soft-scrub, quality-mine.
+        self.assertIn(
+            "KEEP_SIBLING_EN_MARKER",
+            accent_feed,
+            msg=(
+                "ADR-0006 S3 Conflict (omit): remaining kept/translated letters "
+                "still merge when meta-cover remains non-empty"
+            ),
+        )
+        self.assertNotIn("KEEP_SIBLING_DA_MARKER", accent_feed)
+
+        draft = result["draft"]
+        bp.accept_block(SI_BLOCK, profile, draft)
+        text = bp.load_block_text(SI_BLOCK, profile)
+        # Soft scrub on remaining letters: meta-cover / letter-prep (same as EN keep).
+        from spejder.workflows.bootstrap_blocks_store import load_meta_cover
+
+        meta_cover = load_meta_cover(profile)
+        self.assertTrue(
+            meta_cover.strip(),
+            msg=(
+                "ADR-0006 S3 Conflict (omit): remaining kept/translated letters "
+                "still soft-scrub into a non-empty meta-cover / letter-prep path"
+            ),
+        )
+        self.assertNotIn(
+            PREP_CONTACT,
+            meta_cover,
+            msg=(
+                "ADR-0006 S3 Conflict (omit): soft scrub still runs on remaining "
+                "letters — contact scrubbed from meta-cover / letter-prep"
+            ),
+        )
+        for marker in (OMIT_UK_MARKER, OMIT_LOWCONF_MARKER):
+            self.assertNotIn(
+                marker,
+                text,
+                msg=(
+                    "ADR-0006 S3 Conflict (omit): accepted draft does not contain "
+                    f"that omitted letter’s untranslated non-English body ({marker})"
+                ),
+            )
+        self.assertNotIn(
+            "Я побудував",
+            text,
+            msg=(
+                "ADR-0006 S3 Conflict (omit): accepted draft does not contain "
+                "that omitted letter’s untranslated non-English body"
+            ),
+        )
+        self.assertRegex(
+            text,
+            r"(?is)\bI\b.+\b(the|and|to|of|my|with|across|reliability|products?|teams?)\b",
+            msg=(
+                "ADR-0006 S3 Conflict (omit): accepted draft remains English "
                 "first-person free prose"
             ),
         )
@@ -1097,6 +1270,208 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
                 "first-person free prose"
             ),
         )
+
+    def test_adr0006_s3_conflict_no_blanket_employer_scrub_of_cv_or_prior_si(self):
+        """ADR-0006 S3 Conflict: letter E/C scrubbed; E_cv from CV/prior SI not blanket-stripped."""
+        from spejder.managers.language_manager.detection import (
+            translation_source_language,
+        )
+
+        profile = self._profile("da")
+        bp = _bootstrap()
+        when = datetime(2026, 5, 10, 12, 0, tzinfo=timezone.utc)
+        # CV names E_cv; approved prior SI also names E_cv.
+        _write(
+            self.cv_path,
+            f"Senior Python engineer at {E_CV_EMPLOYER}. {PERSON_TRUTH_P} collaborates on APIs.",
+        )
+        prior = (
+            f"I am {PERSON_TRUTH_P}. I delivered platforms at {E_CV_EMPLOYER}."
+        )
+        _write(self.portrait_path, prior)
+        bp.set_last_generated_day(SI_BLOCK, profile, date(2026, 5, 1))
+        letter_job = _insert_applied(
+            self.db_path,
+            "https://example.com/s3-ecv-letter",
+            company=E_LETTER_EMPLOYER,
+        )
+        _force_cover_letter(
+            self.db_path,
+            letter_job,
+            (
+                f"Dear Hiring Manager at {E_LETTER_EMPLOYER},\n"
+                f"Email {CONTACT_C}.\n"
+                f"I uniquely care about reliability E_CV_PERSON_CLAIM.\n"
+                f"I am applying for {PREP_ROLE}."
+            ),
+            when,
+        )
+
+        def _fake_translate(text, runtime_profile=None, translation_cache=None, **_kwargs):
+            del translation_cache
+            body = text or ""
+            source = translation_source_language(
+                " ".join(body.split()),
+                runtime_profile=runtime_profile,
+            )
+            if source is None:
+                return body
+            return body
+
+        def _generate(prompt, max_tokens=0, **_kwargs):
+            del max_tokens, _kwargs
+            # Echo CV/prior E_cv so blanket-scrub Then is non-vacuous. Do not rely
+            # on draft inject for letter E/C — letter/meta-cover path is inspected
+            # below. Chrome scrub coverage stays in S4 tests that inject chrome.
+            return (
+                f"I am {PERSON_TRUTH_P} and delivered platforms at {E_CV_EMPLOYER}."
+            )
+
+        llm = MagicMock()
+        llm.generate.side_effect = _generate
+        detector_p = _patch_content_aware_detector()
+        detector_p.start()
+        patchers = _start_translate_patches(_fake_translate)
+        try:
+            result = bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
+        finally:
+            for p in reversed(patchers):
+                p.stop()
+            detector_p.stop()
+
+        draft = result["draft"]
+        bp.accept_block(SI_BLOCK, profile, draft)
+        text = bp.load_block_text(SI_BLOCK, profile)
+        chrome = bp.chrome_state(SI_BLOCK, profile, textarea=text)
+        copy_text = chrome["copy_text"]
+        # Soft scrub on letter-prep / meta-cover (not post–quality-mine accent feed).
+        # Chrome coverage stays in S4; this row is CV/prior E_cv + letter E/C hygiene.
+        from spejder.workflows.bootstrap_blocks_store import load_meta_cover
+
+        meta_cover = load_meta_cover(profile)
+        self.assertTrue(
+            meta_cover.strip(),
+            msg=(
+                "ADR-0006 S3 Conflict (E_cv): letter prep produces a non-empty "
+                "meta-cover after soft scrub"
+            ),
+        )
+        self.assertNotIn(
+            E_LETTER_EMPLOYER,
+            meta_cover,
+            msg=(
+                "ADR-0006 S3 Conflict (E_cv): letter prep soft-scrubs E_letter out "
+                "of the letter/meta-cover path"
+            ),
+        )
+        self.assertNotIn(
+            CONTACT_C,
+            meta_cover,
+            msg=(
+                "ADR-0006 S3 Conflict (E_cv): letter prep soft-scrubs C out of "
+                "the letter/meta-cover path"
+            ),
+        )
+        self.assertIn(
+            "E_CV_PERSON_CLAIM",
+            meta_cover,
+            msg=(
+                "ADR-0006 S3 Conflict (E_cv): person claims remain on the "
+                "meta-cover / letter-prep path after soft scrub"
+            ),
+        )
+        self.assertIn(
+            E_CV_EMPLOYER,
+            text,
+            msg=(
+                "ADR-0006 S3 Conflict (E_cv): draft is not blanket-stripped of E_cv "
+                "from CV or from the approved prior Self-introduction"
+            ),
+        )
+        self.assertIn(
+            E_CV_EMPLOYER,
+            copy_text,
+            msg=(
+                "ADR-0006 S3 Conflict (E_cv): Copy is not blanket-stripped of E_cv "
+                "from CV or from the approved prior Self-introduction"
+            ),
+        )
+
+    def test_adr0006_s3_empty_language_gate_omit_all_continues_with_soft_note_allowed(self):
+        """ADR-0006 S3 Empty: language-gate omit-all → omit accents; continue; soft_note allowed."""
+        profile = self._profile("da")
+        bp = _bootstrap()
+        when = datetime(2026, 5, 10, 12, 0, tzinfo=timezone.utc)
+        uk_job = _insert_applied(
+            self.db_path, "https://example.com/s3-omit-all-uk", company="OmitAllUkCo"
+        )
+        low_job = _insert_applied(
+            self.db_path, "https://example.com/s3-omit-all-low", company="OmitAllLowCo"
+        )
+        _force_cover_letter(self.db_path, uk_job, OMIT_UK_LETTER, when)
+        _force_cover_letter(self.db_path, low_job, OMIT_LOWCONF_LETTER, when)
+
+        usable_cv_have_draft = (
+            f"I am {PERSON_TRUTH_P} and collaborate broadly across teams."
+        )
+        llm = _mock_llm(usable_cv_have_draft)
+        detector_p = _patch_content_aware_detector()
+        detector_p.start()
+        try:
+            try:
+                result = bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
+            except Exception as exc:  # noqa: BLE001 — Then forbids refuse solely for empty accents
+                self.fail(
+                    "ADR-0006 S3 Empty (omit-all): Update/Generate must not be refused "
+                    f"solely for empty accents after language-gate omit-all (got {exc!r})"
+                )
+        finally:
+            detector_p.stop()
+
+        prompt = self._prompt(llm)
+        self.assertIn("Senior Python engineer", prompt)
+        self.assertIn("python", prompt.lower())
+        self.assertNotIn(
+            "PROCESSED LETTER ACCENTS:",
+            prompt,
+            msg=(
+                "ADR-0006 S3 Empty (omit-all): accents omitted from Self-introduction "
+                "write input when language gate omits every letter"
+            ),
+        )
+        for marker in (OMIT_UK_MARKER, OMIT_LOWCONF_MARKER):
+            self.assertNotIn(
+                marker,
+                prompt,
+                msg=(
+                    "ADR-0006 S3 Empty (omit-all): omitted letter bodies must not "
+                    f"reach the write prompt ({marker})"
+                ),
+            )
+        self.assertNotIn(KNOWN_FILLER_ACCENT_SLICE, result["draft"])
+        bp.accept_block(SI_BLOCK, profile, result["draft"])
+        self.assertEqual(
+            bp.load_block_text(SI_BLOCK, profile),
+            result["draft"],
+            msg=(
+                "ADR-0006 S3 Empty (omit-all): accept-ready draft from CV/Have "
+                "may be saved"
+            ),
+        )
+        # Soft note that accents were skipped is allowed (not required).
+        soft_note = " ".join(
+            str(result.get(key) or "")
+            for key in ("soft_note", "note", "status", "fit_note", "message")
+        )
+        if soft_note.strip():
+            self.assertRegex(
+                soft_note,
+                r"(?i)accent",
+                msg=(
+                    "ADR-0006 S3 Empty (omit-all): when soft_note is present it may "
+                    "say accents were skipped"
+                ),
+            )
 
     def test_adr0006_s3_empty_letters_present_prep_or_mine_empty_continues_cv_have(self):
         """ADR-0006 S3 Empty: letters present; prep/mine empty → omit accents; continue CV/Have; may save."""
@@ -1244,62 +1619,73 @@ class Adr0006S3CredibilityAndPrepTest(_Adr0006Case):
 
         llm = MagicMock()
         llm.generate.side_effect = _generate
-        result = bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
-        prompt = self._prompt(llm)
-        # Soft scrub hygiene on the path that reaches write / meta-cover.
-        inspect_text = prompt
-        if "PROCESSED LETTER ACCENTS:" in prompt:
-            inspect_text = prompt.split("PROCESSED LETTER ACCENTS:\n", 1)[1]
-        for token in ("I", "am", "to", "of", "a", "the", "with", "my"):
-            self.assertRegex(
-                inspect_text if "PROCESSED LETTER ACCENTS:" in prompt else prompt,
-                rf"(?i)\b{re.escape(token)}\b",
-                msg=(
-                    "ADR-0006 S3 Failure: soft scrub must not wipe short function "
-                    f"words ({token})"
-                ),
-            )
-        # Prefer accent/meta path when present; otherwise CV/Have still carry short words —
-        # assert leadership survived any role-fragment scrub without mid-word holes.
-        haystack = prompt
-        self.assertIn(
-            "leadership",
-            haystack,
-            msg=(
-                "ADR-0006 S3 Failure: soft scrub must not punch mid-word holes in "
-                "unrelated words (leadership)"
-            ),
-        )
-        self.assertNotIn(" ership", haystack.lower())
-        without_leadership = re.sub(
-            r"leadership", "", haystack, flags=re.IGNORECASE
-        ).lower()
-        self.assertNotIn(
-            "ership",
-            without_leadership,
-            msg="ADR-0006 S3 Failure: soft scrub must not leave orphan 'ership'",
-        )
-
+        # Fixture: confident English LID (≥ threshold) so the letter is kept into
+        # merge/soft scrub (empty/failed LID would omit and empty meta-cover).
+        detector_p = _patch_confident_detector(lang="en", confidence=0.95)
+        detector_p.start()
+        try:
+            result = bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
+        finally:
+            detector_p.stop()
         draft = result["draft"]
         self.assertNotIn(KNOWN_FILLER_ACCENT_SLICE, draft)
         # Mock put E/C on the draft/feed path; soft scrub must strip them or Copy fails.
         bp.accept_block(SI_BLOCK, profile, draft)
+        # Soft scrub hygiene on required meta-cover / letter-prep (short words /
+        # no mid-word holes). Copy letter-derived E/C stays a Copy outcome below.
+        from spejder.workflows.bootstrap_blocks_store import load_meta_cover
+
+        meta_cover = load_meta_cover(profile)
+        self.assertTrue(
+            meta_cover.strip(),
+            msg=(
+                "ADR-0006 S3 Failure: soft scrub hygiene requires a non-empty "
+                "persisted meta-cover / letter-prep path"
+            ),
+        )
+        for token in ("I", "am", "to", "of", "a", "the", "with", "my"):
+            self.assertRegex(
+                meta_cover,
+                rf"(?i)\b{re.escape(token)}\b",
+                msg=(
+                    "ADR-0006 S3 Failure: soft scrub must not wipe short function "
+                    f"words on meta-cover / letter-prep ({token})"
+                ),
+            )
+        self.assertIn(
+            "leadership",
+            meta_cover,
+            msg=(
+                "ADR-0006 S3 Failure: soft scrub must not punch mid-word holes in "
+                "unrelated words on meta-cover (leadership)"
+            ),
+        )
+        self.assertNotIn(" ership", meta_cover.lower())
+        without_leadership = re.sub(
+            r"leadership", "", meta_cover, flags=re.IGNORECASE
+        ).lower()
+        self.assertNotIn(
+            "ership",
+            without_leadership,
+            msg=(
+                "ADR-0006 S3 Failure: soft scrub must not leave orphan 'ership' "
+                "on meta-cover / letter-prep"
+            ),
+        )
         chrome = bp.chrome_state(SI_BLOCK, profile, textarea=draft)
         copy_text = chrome["copy_text"]
         self.assertNotIn(
             EMPLOYER_E,
             copy_text,
             msg=(
-                "ADR-0006 S3 Failure: Copy must not contain employer E "
-                "(soft scrub must strip E from the draft/Copy path)"
+                "ADR-0006 S3 Failure: Copy must not contain letter-derived employer E"
             ),
         )
         self.assertNotIn(
             CONTACT_C,
             copy_text,
             msg=(
-                "ADR-0006 S3 Failure: Copy must not contain contact C "
-                "(soft scrub must strip C from the draft/Copy path)"
+                "ADR-0006 S3 Failure: Copy must not contain letter-derived contact C"
             ),
         )
         self.assertNotIn(
@@ -1333,10 +1719,14 @@ class Adr0006S4ResultContractTest(_Adr0006Case):
 
         def _generate(prompt, max_tokens=0, **_kwargs):
             # Unconstrained model may emit fixture role/employer as a heading,
-            # letter chrome, placeholders, assistant chrome / letter tone, and
-            # third-person prose — product must scrub draft+diff to SI content.
+            # letter chrome, placeholders, assistant chrome / letter tone
+            # (English and multilingual equivalents), and third-person prose —
+            # product must scrub draft+diff to SI content after widened scrub.
             return (
                 f"{ASSISTANT_CHROME_UPDATED}\n"
+                f"{ASSISTANT_CHROME_DA}\n"
+                f"{ASSISTANT_CHROME_DE}\n"
+                f"{ASSISTANT_CHROME_FR}\n"
                 f"## {TARGET_ROLE} at TargetCo\n"
                 "The applicant builds APIs and collaborates across teams.\n"
                 f"{ASSISTANT_CHROME_ADJUST}\n"
@@ -1349,16 +1739,20 @@ class Adr0006S4ResultContractTest(_Adr0006Case):
         llm.generate.side_effect = _generate
         result = bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
         # Scrub symptom first: draft + prior-vs-draft diff must be SI content only
-        # (assistant chrome / letter-to-employer tone samples absent).
+        # after widened chrome / instruction scrub (English + multilingual samples).
         draft = result["draft"]
         diff_html = result["diff_html"]
-        for sample in _S4_ASSISTANT_LETTER_CHROME_SAMPLES:
+        for sample in (
+            *_S4_ASSISTANT_LETTER_CHROME_SAMPLES,
+            *_S4_MULTILINGUAL_ASSISTANT_CHROME_SAMPLES,
+        ):
             self.assertNotIn(
                 sample,
                 draft,
                 msg=(
-                    "ADR-0006 S4 Success: draft after scrub must be Self-introduction "
-                    f"content only (absent sample chrome {sample!r})"
+                    "ADR-0006 S4 Success: draft after widened chrome / instruction "
+                    "scrub must be Self-introduction content only (absent sample "
+                    f"chrome {sample!r}, including multilingual equivalents)"
                 ),
             )
             self.assertNotIn(
@@ -1366,7 +1760,8 @@ class Adr0006S4ResultContractTest(_Adr0006Case):
                 diff_html,
                 msg=(
                     "ADR-0006 S4 Success: line-level prior-vs-draft diff must be "
-                    f"Self-introduction content only (absent sample chrome {sample!r})"
+                    "Self-introduction content only after widened chrome / "
+                    f"instruction scrub (absent sample chrome {sample!r})"
                 ),
             )
         prompt = self._prompt(llm)
@@ -1496,22 +1891,30 @@ class Adr0006S4ResultContractTest(_Adr0006Case):
             text,
             msg="ADR-0006 S4 Success: accepted text has no placeholders",
         )
-        for sample in _S4_ASSISTANT_LETTER_CHROME_SAMPLES:
+        for sample in (
+            *_S4_ASSISTANT_LETTER_CHROME_SAMPLES,
+            *_S4_MULTILINGUAL_ASSISTANT_CHROME_SAMPLES,
+        ):
             self.assertNotIn(
                 sample,
                 text,
                 msg=(
                     "ADR-0006 S4 Success: accepted text must not retain assistant/"
-                    f"letter chrome sample {sample!r}"
+                    f"letter chrome sample {sample!r} (including multilingual)"
                 ),
             )
 
     def test_adr0006_s4_failure_no_separate_job_targeted_letter_artifact(self):
-        """ADR-0006 S4 Failure: only SI text+date change; sample chrome not what accept/Copy persist."""
+        """ADR-0006 S4 Failure: only SI text+date change; sample chrome not persisted; no E_cv wipe."""
         profile = self._profile("da")
         bp = _bootstrap()
         d = date(2026, 5, 1)
-        _write(self.portrait_path, "Prior SI")
+        prior = f"I delivered platforms at {E_CV_EMPLOYER}."
+        _write(self.portrait_path, prior)
+        _write(
+            self.cv_path,
+            f"Senior Python engineer at {E_CV_EMPLOYER}. {PERSON_TRUTH_P} collaborates on APIs.",
+        )
         bp.set_last_generated_day(SI_BLOCK, profile, d)
         job = _insert_applied(self.db_path, "https://example.com/s4-fail", company="TargetCo")
         letter = f"Applying for {TARGET_ROLE}."
@@ -1528,7 +1931,8 @@ class Adr0006S4ResultContractTest(_Adr0006Case):
         def _generate(prompt, max_tokens=0, **_kwargs):
             return (
                 f"{ASSISTANT_CHROME_UPDATED}\n"
-                "I am an engineer who collaborates widely.\n"
+                f"{ASSISTANT_CHROME_DA}\n"
+                f"I am an engineer who collaborates widely at {E_CV_EMPLOYER}.\n"
                 f"{ASSISTANT_CHROME_ADJUST}\n"
                 f"{LETTER_TONE_LOOK_FORWARD}\n"
                 f"I am {LETTER_TONE_WELL_SUITED}."
@@ -1537,11 +1941,52 @@ class Adr0006S4ResultContractTest(_Adr0006Case):
         llm = MagicMock()
         llm.generate.side_effect = _generate
         result = bp.prepare_generate(SI_BLOCK, self.db_path, profile, llm)
-        bp.accept_block(SI_BLOCK, profile, result["draft"])
+        scrubbed_draft = result["draft"]
+        self.assertNotEqual(
+            scrubbed_draft.strip(),
+            prior.strip(),
+            msg=(
+                "ADR-0006 S4 Failure: prepare must return a scrubbed Self-introduction "
+                "draft distinct from the prior committed text"
+            ),
+        )
+        bp.accept_block(SI_BLOCK, profile, scrubbed_draft)
         saved = bp.load_block_text(SI_BLOCK, profile)
+        self.assertEqual(
+            saved,
+            scrubbed_draft,
+            msg=(
+                "ADR-0006 S4 Failure: accept updates Self-introduction committed text "
+                "to the scrubbed draft"
+            ),
+        )
+        self.assertNotEqual(
+            saved.strip(),
+            prior.strip(),
+            msg=(
+                "ADR-0006 S4 Failure: only the Self-introduction committed text "
+                "changes among letter-like outputs (SI text became the scrubbed draft)"
+            ),
+        )
+        after_day = bp.last_generated_day(SI_BLOCK, profile)
+        self.assertIsNotNone(
+            after_day,
+            msg="ADR-0006 S4 Failure: accept bumps Self-introduction last-generated date",
+        )
+        self.assertGreater(
+            after_day,
+            d,
+            msg=(
+                "ADR-0006 S4 Failure: only the Self-introduction committed text "
+                "(and its last-generated date) change among letter-like outputs"
+            ),
+        )
         chrome = bp.chrome_state(SI_BLOCK, profile, textarea=saved)
         copy_text = chrome["copy_text"]
-        for sample in _S4_ASSISTANT_LETTER_CHROME_SAMPLES:
+        for sample in (
+            *_S4_ASSISTANT_LETTER_CHROME_SAMPLES,
+            ASSISTANT_CHROME_DA,
+        ):
             self.assertNotIn(
                 sample,
                 saved,
@@ -1558,6 +2003,23 @@ class Adr0006S4ResultContractTest(_Adr0006Case):
                     f"be what Copy persists ({sample!r})"
                 ),
             )
+        self.assertIn(
+            E_CV_EMPLOYER,
+            saved,
+            msg=(
+                "ADR-0006 S4 Failure: employers from CV or from the approved prior "
+                "Self-introduction are not blanket-scrubbed solely by final-draft "
+                "chrome cleaning"
+            ),
+        )
+        self.assertIn(
+            E_CV_EMPLOYER,
+            copy_text,
+            msg=(
+                "ADR-0006 S4 Failure: Copy must retain employers from CV or approved "
+                "prior Self-introduction (no blanket employer scrub by chrome cleaning)"
+            ),
+        )
         conn = _connect(self.db_path)
         try:
             cur = conn.cursor()

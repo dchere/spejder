@@ -1,7 +1,10 @@
 """Always-on quality mine for Self-introduction letter accents (ADR-0006).
 
 Omits letter intros, applied-for roles, standard letter endings, and contacts.
-Keeps experience, interests, and characteristics. Distinct from ADR-0007 fit mine.
+Also strips assistant / letter-to-employer chrome (English and multilingual
+instruction-wrapping equivalents). Keeps experience, interests, and
+characteristics. Distinct from ADR-0007 fit mine. Not a blanket employer scrub
+of CV or approved prior Self-introduction.
 """
 
 from __future__ import annotations
@@ -69,9 +72,25 @@ def _strip_letter_chrome_phrases(text: str) -> str:
         out,
     )
     out = re.sub(r"(?i)^\s*(?:thanks|regards)\b[^.!?\n]*[.!]?", " ", out, flags=re.M)
-    # Assistant chrome / letter-to-employer tone (ADR-0006 S4 sample symptoms).
+    # Assistant chrome / letter-to-employer tone (ADR-0006 S4 sample symptoms),
+    # including multilingual instruction/wrapping equivalents of the same class.
     out = re.sub(
         r"(?i)\bhere is your updated text\b[^.!?\n]*[.!]?",
+        " ",
+        out,
+    )
+    out = re.sub(
+        r"(?i)\bher er din opdaterede tekst\b[^.!?\n]*[.!]?",
+        " ",
+        out,
+    )
+    out = re.sub(
+        r"(?i)\bhier ist dein aktualisierter text\b[^.!?\n]*[.!]?",
+        " ",
+        out,
+    )
+    out = re.sub(
+        r"(?i)\bvoici votre texte mis à jour\b[^.!?\n]*[.!]?",
         " ",
         out,
     )
@@ -122,6 +141,13 @@ def _unit_is_residual_letter_chrome(unit: str) -> bool:
     if re.search(r"(?i)\bthank you for your consideration\b|\bbest regards\b", text):
         return True
     if re.search(r"(?i)\bhere is your updated text\b|\bfeel free to adjust\b", text):
+        return True
+    if re.search(
+        r"(?i)\bher er din opdaterede tekst\b|"
+        r"\bhier ist dein aktualisierter text\b|"
+        r"\bvoici votre texte mis à jour\b",
+        text,
+    ):
         return True
     if re.search(r"(?i)\bi look forward\b|\bwell[- ]suited for this role\b", text):
         return True

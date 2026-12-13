@@ -272,7 +272,12 @@ def _build_voice_prompt(
 
 
 def _strip_letter_chrome_from_draft(draft: str) -> str:
-    """Drop letter-to-employer chrome from accepted Self-introduction shape."""
+    """Drop letter/assistant chrome from SI draft (widened multilingual scrub).
+
+    Uses the always-on quality-mine chrome strip so English and multilingual
+    assistant/instruction samples never reach draft, diff, accept, or Copy.
+    Does not blanket-scrub employers from CV or approved prior Self-introduction.
+    """
     stripped = _strip_letter_chrome_phrases(draft)
     kept: list[str] = []
     for unit in _merge_units(stripped):
@@ -325,6 +330,7 @@ def _enforce_self_introduction_shape(
         lines.append(line)
     text = "\n".join(lines).strip()
     text = _collapse_delimiter_and_repeat_lines(text)
+    # Letter strip-tokens only (Decision 5.3) — not a blanket CV/prior employer scrub.
     text = _scrub_self_introduction_draft(text, strip_tokens)
     text = _strip_letter_chrome_from_draft(text)
     text = _third_person_subject_to_first(text).strip()
