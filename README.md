@@ -1,4 +1,8 @@
-# spejder <img src="static/brand-illustration.png" alt="spejder" width="240" />
+<p align="center">
+<img src="static/brand-illustration.png" alt="" width="360">
+</p>
+
+# spejder
 
 Local CLI for parsing job emails (`.eml`), scoring relevance from a profile, and triaging in a browser.
 

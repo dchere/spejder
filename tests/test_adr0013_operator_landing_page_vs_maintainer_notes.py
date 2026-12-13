@@ -240,7 +240,9 @@ def missing_product_story(text: str) -> list[str]:
     missing: list[str] = []
     header_issues = composed_readme_header_issues(text)
     if header_issues:
-        missing.append(f"composed header ({'; '.join(header_issues)})")
+        missing.append(
+            f"first-row illustration then title then pitch ({'; '.join(header_issues)})"
+        )
     if not has_outcome_prose(text):
         missing.append("outcome prose")
     if not _has_writing_list(text):
@@ -495,8 +497,9 @@ class Adr0013S4OutcomesWithoutFeaturesHeadingTest(unittest.TestCase):
     def test_adr0013_s4_success_composed_header_and_outcome_prose_no_features_required(self):
         """ADR-0013 S4 Success: composed header and outcomes; Features heading not required.
 
-        Then: visitor finds the composed header and outcome prose in the opening or
-        what-it-is; a Features heading is not required.
+        Then: visitor finds the centered first-row illustration, then the product
+        name as the title, then the opening pitch, and outcome prose in the opening
+        or what-it-is; a Features heading is not required.
         """
         text = _readme_text()
         issues = composed_readme_header_issues(text)
@@ -504,8 +507,8 @@ class Adr0013S4OutcomesWithoutFeaturesHeadingTest(unittest.TestCase):
             issues,
             [],
             msg=(
-                "ADR-0013 S4 Success: composed header (name, pitch, larger transparent "
-                f"illustration together) must be present; issues={issues!r}"
+                "ADR-0013 S4 Success: centered first-row illustration, then title, "
+                f"then pitch, must be present; issues={issues!r}"
             ),
         )
         self.assertTrue(

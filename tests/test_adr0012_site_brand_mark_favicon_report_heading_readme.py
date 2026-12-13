@@ -26,9 +26,11 @@ from spejder.server import create_app
 REPORT_TITLE = "Positions Report"
 PACKAGE_README = Path(__file__).resolve().parents[1] / "README.md"
 FAVICON_PNG = PACKAGE_README.parent / "static" / "favicon.png"
-# Larger than a tab icon; below a first-viewport / full-bleed hero.
-README_ILLUSTRATION_MAX_DISPLAY_PX = 480
-README_ILLUSTRATION_MIN_DISPLAY_PX = 48
+# GitHub-visible band: large enough to read, not a 100% first-viewport hero.
+README_ILLUSTRATION_MAX_DISPLAY_PX = 400
+README_ILLUSTRATION_MIN_DISPLAY_PX = 320
+# Source pixels so a 320–400 display is not an upsample of a 64/256 dump.
+README_ILLUSTRATION_MIN_SOURCE_PX = 512
 
 _ICON_LINK_RE = re.compile(
     r"""<link\b[^>]*\brel\s*=\s*["'](?:shortcut\s+)?icon["'][^>]*>""",
@@ -169,6 +171,10 @@ _HTML_WIDTH_PCT_RE = re.compile(
     r"""\bwidth\s*=\s*["']100%["']|\bwidth\s*:\s*100%|\b100vw\b""",
     re.I,
 )
+_CENTER_ATTR_RE = re.compile(
+    r"""align\s*=\s*["']center["']|text-align\s*:\s*center|<center\b""",
+    re.I,
+)
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
@@ -278,6 +284,24 @@ def png_has_used_alpha(path: Path) -> bool:
     return False
 
 
+def png_ihdr_size(path: Path) -> tuple[int, int] | None:
+    data = path.read_bytes()
+    if not data.startswith(_PNG_SIGNATURE):
+        return None
+    pos = 8
+    while pos + 8 <= len(data):
+        length = struct.unpack(">I", data[pos : pos + 4])[0]
+        ctype = data[pos + 4 : pos + 8]
+        chunk = data[pos + 8 : pos + 8 + length]
+        pos += 12 + length
+        if ctype == b"IHDR":
+            width, height = struct.unpack(">II", chunk[:8])
+            return width, height
+        if ctype == b"IEND":
+            break
+    return None
+
+
 def illustration_display_width_px(img_markup: str) -> int | None:
     if _HTML_WIDTH_PCT_RE.search(img_markup):
         return 10_000
@@ -288,47 +312,77 @@ def illustration_display_width_px(img_markup: str) -> int | None:
 
 
 def composed_readme_header_issues(text: str) -> list[str]:
-    """Gaps vs a quiet composed header (name, pitch, larger transparent mark together)."""
+    """Gaps vs first-row centered illustration, then title, then pitch."""
     issues: list[str] = []
-    if not _H1_SPEJDER_RE.search(text):
+    h1 = _H1_SPEJDER_RE.search(text)
+    if h1 is None:
         issues.append("product name heading missing")
     pitch = opening_pitch(text)
     if not pitch:
         issues.append("opening pitch missing")
     prefix = _readme_prefix_before_h2(text)
-    h1 = _H1_SPEJDER_RE.search(text)
+    stripped = prefix.lstrip()
+    first_line = stripped.splitlines()[0] if stripped else ""
+    if first_line.lstrip().startswith("#"):
+        issues.append(
+            "first row must be a centered illustration, not the product-name heading line"
+        )
+    if h1 is not None:
+        h1_line = text[h1.start() :].splitlines()[0]
+        if _README_IMAGE_RE.search(h1_line):
+            issues.append(
+                "illustration must not sit on the same line as the product-name title"
+            )
     img = _README_IMAGE_RE.search(prefix)
     if img is None:
         issues.append(
-            "illustration is not in the composed header (must appear before the first ## section)"
+            "centered first-row illustration missing (must appear before the first ## section)"
         )
         return issues
-    if h1 is not None:
-        between = text[h1.end() : img.start()]
-        prose_between = re.sub(r"\s+", " ", _strip_readme_images(between)).strip()
-        if len(prose_between) >= 40:
-            issues.append(
-                "illustration is an orphan parked under the opening pitch, not composed "
-                "with the product name as a header unit"
-            )
+    wrap = prefix[max(0, img.start() - 240) : img.end() + 80]
+    if not _CENTER_ATTR_RE.search(wrap):
+        issues.append("illustration is not centered (align=center or equivalent)")
+    after_img = prefix[img.end() :]
+    if h1 is not None and not _H1_SPEJDER_RE.search(after_img):
+        issues.append(
+            "product name as the title must follow as readable prose below the illustration row"
+        )
+    if pitch and h1 is not None:
+        h1_after_img = _H1_SPEJDER_RE.search(after_img)
+        if h1_after_img is not None:
+            between_img_and_title = after_img[: h1_after_img.start()]
+            if re.search(r"[A-Za-z]{8,}", _strip_readme_images(between_img_and_title)):
+                issues.append("opening pitch must follow below the title, not before it")
     img_markup = img.group(0)
+    if _HTML_WIDTH_PCT_RE.search(img_markup):
+        issues.append("illustration is a full-bleed / first-viewport dominant hero")
     width = illustration_display_width_px(img_markup)
     if width is not None:
         if width > README_ILLUSTRATION_MAX_DISPLAY_PX:
             issues.append("illustration is a first-viewport dominant hero")
         if width < README_ILLUSTRATION_MIN_DISPLAY_PX:
-            issues.append("illustration is not larger than a tab icon")
-    elif _HTML_WIDTH_PCT_RE.search(img_markup):
-        issues.append("illustration is a full-bleed hero")
+            issues.append(
+                "illustration display width is too small for a high-resolution first row "
+                f"(need {README_ILLUSTRATION_MIN_DISPLAY_PX}–"
+                f"{README_ILLUSTRATION_MAX_DISPLAY_PX}px, not a downsample)"
+            )
     targets = _brand_illustration_targets(prefix) or _readme_image_targets(prefix)
     asset = _resolve_readme_asset(targets[0])
     if not asset.is_file():
         issues.append(f"illustration file missing: {asset}")
-    elif not png_has_used_alpha(asset):
-        issues.append(
-            "illustration PNG is not true transparent (opaque fill / unused alpha; "
-            "must match punched-alpha tab icon, not a filled dump)"
-        )
+    else:
+        if not png_has_used_alpha(asset):
+            issues.append(
+                "illustration PNG is not true transparent (opaque fill / unused alpha; "
+                "must match punched-alpha tab icon, not a filled dump)"
+            )
+        size = png_ihdr_size(asset)
+        if size is None or min(size) < README_ILLUSTRATION_MIN_SOURCE_PX:
+            issues.append(
+                "illustration source is a pixelated downsample "
+                f"(need width and height >= {README_ILLUSTRATION_MIN_SOURCE_PX}px; "
+                f"got {size!r})"
+            )
     if FAVICON_PNG.is_file() and not png_has_used_alpha(FAVICON_PNG):
         issues.append("browser tab icon is not punched-alpha")
     return issues
@@ -584,20 +638,21 @@ class Adr0012S2ReportHeadingMarkTest(_Adr0012Case):
 
 class Adr0012S3ReadmeIllustrationTest(unittest.TestCase):
     def test_adr0012_s3_success_quiet_composed_header_transparent_illustration(self):
-        """ADR-0012 S3 Success: quiet composed README header.
+        """ADR-0012 S3 Success: first-row centered high-resolution illustration.
 
-        Then: The README shows a quiet composed header: product name, one-line
-        opening pitch, and a larger transparent brand illustration together; that
-        illustration is the same transparent mark as the browser tab icon (not an
-        opaque filled dump); the product name and opening pitch remain present;
-        the illustration does not replace them; the illustration is not a
-        first-viewport dominant hero and is not an orphan parked illustration.
+        Then: The README’s first row is a centered high-resolution true-transparent
+        brand illustration (same punched-through family as the browser tab icon,
+        not an opaque filled dump, not a pixelated downsample); the product name
+        as the title and the one-line opening pitch follow as readable prose below
+        that row, not on the same line as the illustration; the illustration does
+        not replace the name or the opening pitch; the illustration is not a
+        first-viewport dominant hero.
         """
         text = _readme_text()
         self.assertRegex(
             text,
             r"(?im)^#\s*spejder\b",
-            msg="ADR-0012 S3 Success: product name heading must remain present",
+            msg="ADR-0012 S3 Success: product name as the title must remain present",
         )
         pitch = opening_pitch(text)
         self.assertTrue(
@@ -624,9 +679,9 @@ class Adr0012S3ReadmeIllustrationTest(unittest.TestCase):
             header_issues,
             [],
             msg=(
-                "ADR-0012 S3 Success: name, opening pitch, and larger transparent "
-                "illustration must sit together as a quiet composed header "
-                f"(not an opaque dump, not a parked orphan, not a hero); issues={header_issues!r}"
+                "ADR-0012 S3 Success: first row must be a centered high-resolution "
+                "true-transparent illustration, then title, then pitch "
+                f"(not same-line as the heading, not a hero); issues={header_issues!r}"
             ),
         )
         self.assertTrue(
@@ -637,35 +692,77 @@ class Adr0012S3ReadmeIllustrationTest(unittest.TestCase):
                 "not an opaque filled dump"
             ),
         )
+        size = png_ihdr_size(asset)
+        self.assertIsNotNone(size, msg="ADR-0012 S3 Success: illustration must be a PNG")
+        assert size is not None
+        self.assertGreaterEqual(
+            min(size),
+            README_ILLUSTRATION_MIN_SOURCE_PX,
+            msg=(
+                "ADR-0012 S3 Success: illustration source must be high-resolution "
+                f"(>={README_ILLUSTRATION_MIN_SOURCE_PX}px), not a pixelated downsample "
+                f"(got {size!r})"
+            ),
+        )
         if FAVICON_PNG.is_file():
             self.assertTrue(
                 png_has_used_alpha(FAVICON_PNG),
                 msg="ADR-0012 S3 Success: browser tab icon must be punched-alpha",
             )
         prefix = _readme_prefix_before_h2(text)
-        self.assertIn(
-            Path(chosen.split("?", 1)[0]).name,
-            prefix,
+        first_line = prefix.lstrip().splitlines()[0] if prefix.strip() else ""
+        self.assertFalse(
+            first_line.lstrip().startswith("#"),
             msg=(
-                "ADR-0012 S3 Success: illustration must appear with the name and pitch "
-                "before the first ## section, not only after a long dump"
+                "ADR-0012 S3 Success: first markdown/HTML content must be a centered "
+                "img, not the product name heading"
+            ),
+        )
+        h1 = _H1_SPEJDER_RE.search(text)
+        self.assertIsNotNone(h1)
+        assert h1 is not None
+        h1_line = text[h1.start() :].splitlines()[0]
+        self.assertIsNone(
+            _README_IMAGE_RE.search(h1_line),
+            msg=(
+                "ADR-0012 S3 Success: illustration must not sit on the same line "
+                "as the product-name title"
             ),
         )
         img = _README_IMAGE_RE.search(prefix)
         self.assertIsNotNone(img)
         assert img is not None
+        self.assertLess(
+            img.start(),
+            h1.start(),
+            msg="ADR-0012 S3 Success: name heading and pitch must exist after the image",
+        )
+        wrap = prefix[max(0, img.start() - 240) : img.end() + 80]
+        self.assertRegex(
+            wrap,
+            _CENTER_ATTR_RE,
+            msg="ADR-0012 S3 Success: first-row illustration must be centered (align=center)",
+        )
         width = illustration_display_width_px(img.group(0))
-        if width is not None:
-            self.assertGreater(
-                width,
-                README_ILLUSTRATION_MIN_DISPLAY_PX - 1,
-                msg="ADR-0012 S3 Success: illustration must be larger than the tab icon",
-            )
-            self.assertLessEqual(
-                width,
-                README_ILLUSTRATION_MAX_DISPLAY_PX,
-                msg="ADR-0012 S3 Success: illustration must not be a first-viewport dominant hero",
-            )
+        self.assertIsNotNone(
+            width,
+            msg="ADR-0012 S3 Success: illustration must declare a pixel display width",
+        )
+        assert width is not None
+        self.assertGreaterEqual(
+            width,
+            README_ILLUSTRATION_MIN_DISPLAY_PX,
+            msg=(
+                "ADR-0012 S3 Success: display width must be large enough "
+                f"({README_ILLUSTRATION_MIN_DISPLAY_PX}–"
+                f"{README_ILLUSTRATION_MAX_DISPLAY_PX}px)"
+            ),
+        )
+        self.assertLessEqual(
+            width,
+            README_ILLUSTRATION_MAX_DISPLAY_PX,
+            msg="ADR-0012 S3 Success: illustration must not be a first-viewport dominant hero",
+        )
         self.assertNotEqual(
             re.sub(r"\s+", " ", text).strip(),
             f"![brand]({chosen})",
@@ -676,9 +773,9 @@ class Adr0012S3ReadmeIllustrationTest(unittest.TestCase):
     def test_adr0012_s3_failure_readme_prose_readable_when_illustration_absent(self):
         """ADR-0012 S3 Failure that matters: README prose readable if illustration absent.
 
-        Then: All README prose remains readable; the product name and opening pitch
-        remain present and are not blanked; missing illustration does not replace
-        or remove that name or opening.
+        Then: All README prose remains readable; the product name as the title and
+        the opening pitch remain present and are not blanked; missing illustration
+        does not replace or remove that name or opening.
         """
         text_before = _readme_text()
         pitch_before = opening_pitch(text_before)
