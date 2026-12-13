@@ -3,6 +3,9 @@
 **Purpose:**
 Coordinates the ingestion of new job postings from the inbox folder, matching jobs against the database and profile.
 
+**Landing-page harvest:**
+`process-inbox` is the CLI ingest path. Inbox is `.eml` only; successful ingest deletes the file; unusable parses go to `{report_dir}/parse_quarantine` (see `ingest_utils.md`). Optional IT-DAY portal sync, then dashboard write. Relative paths follow Layout A/B and `SPEJDER_WORKSPACE` in `core.md`.
+
 **API:**
 - `process_inbox`
 

@@ -3,6 +3,15 @@
 **Purpose:**
 Implements the Repository Pattern, acting as the strict single source of truth for all SQLite database operations.
 
+**Landing-page harvest:**
+`jobs.db` holds jobs, `skill_patterns`, `bad_ngram_weights`, and the job↔skill cache. Jobs older than 90 days are pruned on DB open except interview/stopped applied rows. Operator schema table (moved off README; single copy — `config.md` points here):
+
+| Store | Role | Detail |
+|-------|------|--------|
+| `jobs.db` | Jobs, `skill_patterns`, `bad_ngram_weights`, job↔skill cache | this file |
+| `profile.json` | Keywords, paths, LLM, scoring, skill lists, portals | [`config.md`](config.md) |
+| Skill filter / bad cloud | Whitelist → blocked → toxicity; forgive; hygiene stages | [`extractors/extractors.md`](extractors/extractors.md) |
+
 **API:**
 - `init_db(db_path)`
 - `get_relevant_jobs(db_path, ...)`

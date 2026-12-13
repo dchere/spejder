@@ -15,5 +15,8 @@ Holds shared ingest-side utility helpers used by inbox and GUI-sync workflows.
 
 Files with `found=0` are never deleted by cleanup (including after a failed career-alert synth or all-weak extract). Successful synth that yields **strong** positions sets `found>0` and then follows the normal cleanup rule. Unparsed files are quarantined under `{report_dir}/parse_quarantine` so they leave the inbox walk.
 
+**Landing-page harvest (.eml / quarantine):**
+Inbox accepts `.eml` only. Processed files are removed after successful ingest (`process-inbox` / Sync). Files that yield no usable positions (empty or all-weak titles such as “Apply here”) stay out of the DB and move to `{report_dir}/parse_quarantine` with a JSON sidecar; see `sync.log` `event=parse_file` / `parse_quarantine`.
+
 **Context:**
 Extracted from `inbox_workflow.py` so ingestion reporting and cleanup are reused consistently by both `process_inbox` and `run_inbox_sync`.

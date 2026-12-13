@@ -3,6 +3,9 @@
 **Purpose:**
 Background inbox synchronization pipeline extracted from `gui.py`, preserving existing behavior while isolating sync-side orchestration from dashboard/server concerns.
 
+**Landing-page harvest (Sync inbox toolbar):**
+Dashboard **Sync inbox** runs the same pipeline as startup background sync (inbox ingest, optional IT-DAY portal, dedupe, skills, descriptions, skill-pattern learning, skill hygiene, profile keyword learning, empty-company prune). When new positions are inserted, the dashboard auto-refreshes mid-sync (after ingest/dedupe) so new cards appear while skills and later stages continue, then auto-reloads again at end-of-sync when those later stages rebuilt the HTML. Reload manually when sync changed skills/patterns without inserting new positions (no mid-sync refresh).
+
 **API:**
 - `GuiSyncContext` (frozen dataclass carrying paths, runtime config, callbacks, optional `on_stage(stage_id, message)`, `sync_log_path`, optional per-run `sync_log: SyncRunLogLike | None`, and optional GUI-only `after_ingest_dashboard_refresh: Callable[[], None] | None` — CLI / bare `run_inbox_sync` leave it `None`)
 - `InboxSyncResult` — `status` is `done`, `skipped`, or `failed`

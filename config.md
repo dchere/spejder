@@ -3,6 +3,9 @@
 **Purpose:**
 Defines the central configuration schema (`AppConfig`) using Pydantic. It provides type-hinting, validation, and default values for all application settings.
 
+**Landing-page harvest (stores / skill lists; not a README schema table):**
+Defaults live in `default_profile.json`; runtime merges `profile.json` over them. Skill lists: `user_skills`, `missing_skills_suggestions`, `unwanted_skills` (**Pass**), `blocked_skills` (hide + teach). Auto-written: `skill_bigram_toxicity_threshold`, `bad_cloud_seeded`. Store / Role / Detail table: [`db.md`](db.md).
+
 **API:**
 - `AppConfig`: Pydantic BaseModel containing properties like `include_keywords`, `n_ctx`, `server_port`, etc.
 - `AppConfig.load(profile_path)`

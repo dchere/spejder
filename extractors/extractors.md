@@ -3,6 +3,9 @@
 ## Responsibilities
 This module is responsible for parsing and extracting specialized entities (such as skills) from unstructured text, profiles, or job descriptions.
 
+**Landing-page harvest (skill lists):**
+Profile skill lists: `user_skills`, `missing_skills_suggestions`, `unwanted_skills` (**Pass**), `blocked_skills` (hide + teach). Filter / bad cloud: whitelist → blocked → toxicity; forgive; hygiene stages. Auto-written: `skill_bigram_toxicity_threshold`, `bad_cloud_seeded`. Card skill tags use `get_job_skills_filtered` (may rewrite dropped names out of `job_skills`). Re-extract via paste-description or `refresh-descriptions` if tags look wrong after an upgrade.
+
 ## Components
 - `skill_extractor/`: Package for extracting and normalizing professional/technical skills from text.
   - `normalization.py` — canonical extraction cleanup (`_normalize_skill_name`: phrase-strip, punctuation strip, length gates). Lookup/toggle/score keys use `db.utils._normalize_skill_name_key`; the extractor may call that helper last after its own gates.

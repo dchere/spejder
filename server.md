@@ -3,6 +3,9 @@
 **Purpose:**
 Provides an interactive dashboard (web GUI) to review extracted jobs and view their relevance scores.
 
+**Landing-page harvest (APIs / bind):**
+Feedback and dashboard mutations go through this package (`/api/…` routers below). `file://` pages fall back to `http://127.0.0.1:8765`. `start_server` probes `port`…`port+20` on `EADDRINUSE`. Deep UI wiring: [`workflows/dashboard.md`](workflows/dashboard.md).
+
 **Public API:**
 - `from spejder.server import create_app, start_server` — package re-exports only these two names (not rescore/LLM symbols).
 - `create_app(...)`: FastAPI factory; stores a `ServerRuntime` on `app.state.runtime`. Handlers read that state (via `Depends(get_runtime)`); they do not close over factory kwargs. `get_title_translation_llm` is kept on runtime for signature stability (unused in handlers). `runtime_profile` is an `AppConfig`; the public parameter type stays `dict`. Optional `skills_rematerialize`; when omitted, `create_app` builds a `SkillsRematerializeCoordinator` so clean-skills rematerialize works in tests and standalone app factories. Brand files live in-repo under `spejder/static/` and `create_app` mounts that directory at `/static` with `check_dir=False` (missing static dir does not block GUI bind; missing files 404) so GUI HTML is not limited to `report_dir`. GUI dashboard/report HTML share one PNG favicon (`/static/favicon.png`, alpha so the tab chrome shows through). [ADR-0012](docs/adr/0012-site-brand-mark-favicon-report-heading-readme.md).
