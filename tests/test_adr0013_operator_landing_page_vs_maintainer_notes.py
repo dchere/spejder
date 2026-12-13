@@ -19,6 +19,7 @@ from spejder.tests.test_adr0012_site_brand_mark_favicon_report_heading_readme im
 )
 
 CLI_NOTES = PACKAGE_README.parent / "cli.md"
+DASHBOARD_NOTES = PACKAGE_README.parent / "workflows" / "dashboard.md"
 
 REMAINING_FLAGS = ("--max-input-chars", "--quiet-model")
 
@@ -100,6 +101,20 @@ A local helper.
 <img src="static/brand-illustration.png" alt="spejder" width="120" />
 """
 
+# S5 Empty: companions stripped of harvested remaining-command / dashboard encyclopedia.
+_S5_EMPTY_CLI_NOTES = """# spejder.cli
+
+Purpose and API only. No remaining-command flag catalog.
+"""
+
+_S5_EMPTY_DASHBOARD_NOTES = """# spejder.workflows.dashboard
+
+Tabs and toolbars named. No score-badge / list-size / merge / promote-avoid internals.
+"""
+
+# S5 Failure: second user README path (existence is the Given; content unused).
+_S5_FAILURE_SECOND_USER_README = PACKAGE_README.parent / "USER.md"
+
 
 def _has_flag_catalog(text: str) -> bool:
     return any(flag in text for flag in REMAINING_FLAGS)
@@ -126,9 +141,12 @@ def _has_merge_dialog(text: str) -> bool:
 
 
 def _has_promote_avoid_rules(text: str) -> bool:
-    return "Promote" in text and "Avoid" in text and (
-        "user-touched" in text or "Yes / No / Cancel" in text
-    )
+    """Promote/Avoid rule findability: dialog or user-touched, space-insensitive Yes/No/Cancel."""
+    if "Promote" not in text or "Avoid" not in text:
+        return False
+    if "user-touched" in text:
+        return True
+    return bool(re.search(r"Yes\s*/\s*No\s*/\s*Cancel", text))
 
 
 def _opening_or_what_it_is(text: str) -> str:
@@ -269,6 +287,12 @@ def _cli_notes_text() -> str:
     return CLI_NOTES.read_text(encoding="utf-8")
 
 
+def _dashboard_notes_text() -> str:
+    if not DASHBOARD_NOTES.is_file():
+        raise AssertionError(f"ADR-0013: missing dashboard notes at {DASHBOARD_NOTES}")
+    return DASHBOARD_NOTES.read_text(encoding="utf-8")
+
+
 def _second_user_readme_paths() -> list[Path]:
     root = PACKAGE_README.parent
     return [
@@ -280,6 +304,51 @@ def _second_user_readme_paths() -> list[Path]:
         )
         if path.is_file()
     ]
+
+
+def _has_remaining_command_flags(text: str) -> bool:
+    return all(flag in text for flag in REMAINING_FLAGS)
+
+
+def companion_harvest_gaps(cli_text: str, dashboard_text: str) -> list[str]:
+    """Empty iff companions still hold the harvested remaining-command + dashboard encyclopedia."""
+    gaps: list[str] = []
+    if not _has_remaining_command_flags(cli_text):
+        gaps.append("CLI notes missing remaining-command flags")
+    if not _has_score_badge_arithmetic(dashboard_text):
+        gaps.append("dashboard notes missing score-badge arithmetic")
+    if not _has_list_size_internals(dashboard_text):
+        gaps.append("dashboard notes missing list-size internals")
+    if not _has_merge_dialog(dashboard_text):
+        gaps.append("dashboard notes missing merge dialog")
+    if not _has_promote_avoid_rules(dashboard_text):
+        gaps.append("dashboard notes missing promote/avoid rules")
+    return gaps
+
+
+def is_competing_operator_product_story(text: str) -> bool:
+    """Second operator product-story page: competing quick-start-and-outcomes landing."""
+    return has_outcome_prose(text) and _has_quick_start(text)
+
+
+def landing_regained_encyclopedia(text: str) -> bool:
+    """Landing page regained remaining-command flags or dashboard internals (S5 Failure)."""
+    return (
+        _has_flag_catalog(text)
+        or _has_score_badge_arithmetic(text)
+        or _has_list_size_internals(text)
+        or _has_merge_dialog(text)
+        or _has_promote_avoid_rules(text)
+    )
+
+
+def s5_failure_state_is_invalid(
+    *,
+    landing_text: str,
+    second_user_readmes: list[Path],
+) -> bool:
+    """S5 Failure Then: second user README or encyclopedia-on-landing is invalid."""
+    return bool(second_user_readmes) or landing_regained_encyclopedia(landing_text)
 
 
 class Adr0013S1FirstTimeHumanOpensProductPageTest(unittest.TestCase):
@@ -542,6 +611,101 @@ class Adr0013S4OutcomesWithoutFeaturesHeadingTest(unittest.TestCase):
                 "ADR-0013 S4 Empty: landing page is invalid — name and opening "
                 "identity are not enough without a statement of what the product does"
             ),
+        )
+
+
+class Adr0013S5CompanionNotesKeepHarvestedDetailTest(unittest.TestCase):
+    def test_adr0013_s5_success_companions_keep_harvest_no_second_product_page(self):
+        """ADR-0013 S5 Success: companions keep harvest; no second product page.
+
+        Then: those notes still contain the remaining-command flags and the dashboard
+        internals that left the landing page; they do not present a second operator
+        product-story page (competing quick-start-and-outcomes landing); there is no
+        second user README; the landing page still does not contain that encyclopedia.
+        """
+        landing = _readme_text()
+        cli = _cli_notes_text()
+        dashboard = _dashboard_notes_text()
+        gaps = companion_harvest_gaps(cli, dashboard)
+        self.assertEqual(
+            gaps,
+            [],
+            msg=(
+                "ADR-0013 S5 Success: companion notes must still contain remaining-command "
+                f"flags and dashboard internals that left the landing page; gaps={gaps!r}"
+            ),
+        )
+        self.assertFalse(
+            is_competing_operator_product_story(cli),
+            msg=(
+                "ADR-0013 S5 Success: CLI notes must not be a second operator "
+                "product-story page (competing quick-start-and-outcomes landing)"
+            ),
+        )
+        self.assertFalse(
+            is_competing_operator_product_story(dashboard),
+            msg=(
+                "ADR-0013 S5 Success: dashboard notes must not be a second operator "
+                "product-story page (competing quick-start-and-outcomes landing)"
+            ),
+        )
+        extras = _second_user_readme_paths()
+        self.assertEqual(
+            extras,
+            [],
+            msg=(
+                "ADR-0013 S5 Success: no second user README "
+                f"(USER.md / docs/USER.md / CONTRIBUTING.md); found {extras!r}"
+            ),
+        )
+        self.assertFalse(
+            landing_regained_encyclopedia(landing),
+            msg=(
+                "ADR-0013 S5 Success: landing page still must not contain the "
+                "remaining-command / dashboard encyclopedia"
+            ),
+        )
+
+    def test_adr0013_s5_empty_companions_missing_harvest_are_invalid(self):
+        """ADR-0013 S5 Empty: companions without harvested encyclopedia are invalid.
+
+        Then: those notes are invalid — remaining-command flags and dashboard
+        internals that left the landing page must still be present; deleting that
+        harvested encyclopedia is not the cut.
+        """
+        gaps = companion_harvest_gaps(_S5_EMPTY_CLI_NOTES, _S5_EMPTY_DASHBOARD_NOTES)
+        self.assertTrue(
+            gaps,
+            msg=(
+                "ADR-0013 S5 Empty: companions missing remaining-command flags or "
+                "dashboard internals are invalid (deleting harvested encyclopedia "
+                "is not the cut)"
+            ),
+        )
+
+    def test_adr0013_s5_failure_second_readme_or_landing_encyclopedia_invalid(self):
+        """ADR-0013 S5 Failure: second user README or encyclopedia back on landing.
+
+        Then: that state is invalid (second user README exists, or the landing page
+        regained remaining-command flags or score-badge / list-size / merge /
+        promote-avoid internals).
+        """
+        self.assertTrue(
+            s5_failure_state_is_invalid(
+                landing_text=_S3_FAILURE_STORY_PLUS_DUMP,
+                second_user_readmes=[],
+            ),
+            msg=(
+                "ADR-0013 S5 Failure: landing that regained remaining-command flags or "
+                "dashboard internals is invalid"
+            ),
+        )
+        self.assertTrue(
+            s5_failure_state_is_invalid(
+                landing_text=_readme_text(),
+                second_user_readmes=[_S5_FAILURE_SECOND_USER_README],
+            ),
+            msg="ADR-0013 S5 Failure: a second user README for the split is invalid",
         )
 
 

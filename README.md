@@ -22,7 +22,7 @@ Posts about Spejder:
 
 ## Quick start
 
-Python 3.10+, a virtual environment, and one install:
+Clone this repo and use that folder as the project directory. Python 3.10+, a virtual environment, and one install:
 
 ```bash
 python3 -m venv .venv
@@ -35,7 +35,7 @@ python3 -m cli process-inbox --profile ./profile.json
 python3 -m cli serve-gui --profile ./profile.json
 ```
 
-Open `http://127.0.0.1:8765/report.html`. If `spejder/` is nested in a larger workspace, run from that parent folder with `pip install -r spejder/requirements.txt` and `python3 -m spejder.cli`. Remaining commands: [CLI notes](cli.md). Optional local GGUF: [llm.md](llm.md).
+Open `http://127.0.0.1:8765/report.html`. If the package is nested inside a larger project folder, run from that parent with `pip install -r spejder/requirements.txt` and `python3 -m spejder.cli`. Remaining commands: [CLI notes](cli.md). Optional local GGUF: [llm.md](llm.md).
 
 ## Dashboard
 

@@ -14,28 +14,20 @@ Central, lightweight utilities for generalized execution behaviors, logging, pro
 - `workspace_root()` — absolute workspace anchor (`SPEJDER_WORKSPACE` or cwd)
 - `resolve_user_path(path)` — resolve relative paths against workspace root; leave absolute paths unchanged
 
-**Landing-page harvest (workspace layouts; not on README encyclopedia):**
-Relative paths (`--profile`, `--db`, `--inbox`, `--report-dir`, …) resolve against the **project directory** — the folder you run the CLI from, or `SPEJDER_WORKSPACE` if set:
+**Workspace paths (landing-page harvest; not a README two-layout encyclopedia):**
+
+Default: clone the product and treat that folder as the project directory — create `inbox/` / `outbox/` next to `profile.json`, `pip install -r requirements.txt`, run `python3 -m cli …` from the repo root. Relative paths (`--profile`, `--db`, `--inbox`, `--report-dir`, …) resolve against that project directory (cwd, or `SPEJDER_WORKSPACE` if set).
+
+Nested case (one sentence): when the package lives inside a larger project folder, run from that parent with `pip install -r spejder/requirements.txt` and `python3 -m spejder.cli`.
 
 ```text
-my-project/
+my-project/          # project directory (clone root by default)
   profile.json
   jobs.db
-  inbox/          # drop .eml files here
-  outbox/         # report.html and generated output
-  spejder/        # this repository (see layouts below)
+  inbox/
+  outbox/
+  spejder/           # only when nested inside a larger workspace
 ```
-
-**Layout A — project folder with a `spejder` subdirectory** (common when the Git repo lives inside a larger workspace):
-
-- Run `python3 -m spejder.cli …` from `my-project/`.
-- Install with `pip install -r spejder/requirements.txt`.
-
-**Layout B — clone used as the project folder** (repository root is `my-project/`):
-
-- Create `inbox/` and `outbox/` next to `profile.json` in the repo root.
-- Run `python3 -m cli …` from the repo root.
-- Install with `pip install -r requirements.txt`.
 
 ```bash
 export SPEJDER_WORKSPACE=/path/to/my-project   # optional override

@@ -6,13 +6,17 @@ Status: accepted
 
 The user-facing package README is the document people are shown: the GitHub product page. It currently mixes that story with long command-flag lists, folder-layout encyclopedias, a Notes section, and dashboard internals (score-badge arithmetic, list-size rules, merge and promote/avoid behavior). A first-time human has to hunt for what the product is and how to run it. Maintainer detail that is still useful is not the problem; putting it on the first screen is.
 
+After material moves into companion notes, those notes can themselves become wall-of-text API or template dumps. An operator or agent then hunts a dump instead of durable constraints. That defeats the split even when the landing page is clean.
+
 ## Intent
 
 The landing page reads as a human product page. An operator can see what it is, writing about it, how to run a short quick start, and one screen of the dashboard, then follow a route to more command and dashboard detail. Technical inventories stay in existing maintainer notes. There is no second competing user README and no contributing guide unless it is unavoidable.
 
+Companion notes are agent and maintainer memory for the harvested encyclopedias: durable constraints and pointers first (hard cut), not a parallel user manual and not wall-of-text API or template prose. The landing page may get a clarity pass without bringing encyclopedias back.
+
 ## Decision
 
-1. **One operator-shown document.** The package README is the GitHub product page: operator story, not a maintainer dump. Existing companion notes keep encyclopedias. Do not add a second user README. Do not add a contributing guide for this split.
+1. **One operator-shown document.** The package README is the GitHub product page: operator story, not a maintainer dump. Existing companion notes keep encyclopedias under the hard-cut bar below. Do not add a second user README. Do not add a contributing guide for this split.
 
 2. **Centered first-row illustration, then name, then pitch.** The landing page opens with a centered first row that is only the brand illustration, then the product name as the title, then the one-line pitch. The illustration is not inline on the title line. The mark is a high-resolution true-transparent image in the same punched-through family as the browser tab icon (not an opaque filled dump, not a pixelated downsample). It is not a first-viewport dominant hero. The illustration does not replace the name or the opening pitch. This record does not reopen tab icons or the report heading mark.
 
@@ -26,26 +30,29 @@ The landing page reads as a human product page. An operator can see what it is, 
 
 7. **Your files, short.** The landing page lists the operator’s files in one short list: profile, job database, inbox, outbox. No schema table. Maintainers follow config and database notes.
 
-8. **Agent guide matches the split.** The agent guide’s landing-page policy is: operator story (quick start, one-screen dashboard, pointers) on the landing page; flag encyclopedias and dashboard internals in companion notes. That replaces the older rule that user-facing command and dashboard detail belonged on the README. Migration trivia and internal flags still must not appear in landing-page feature bullets.
+8. **Agent guide matches the split.** The agent guide’s landing-page policy is: operator story (quick start, one-screen dashboard, pointers) on the landing page; flag encyclopedias and dashboard internals in companion notes. That replaces the older rule that user-facing command and dashboard detail belonged on the README. Migration trivia and internal flags still must not appear in landing-page feature bullets. The agent guide must not keep stale lore that contradicts the centered first-row illustration order or the clone-default quick start (nested is one sentence, not the default story).
+
+9. **Companion hard cut.** Linked command, language-model, and dashboard companion notes, and the unlinked harvest homes for core paths, config, and database, stay the homes for encyclopedias moved off the landing page. Those notes prioritize durable constraints and pointers over wall-of-text API or template prose. Hard cut means: keep what agents and maintainers must not violate or must find by pointer; slash dump prose that only repeats APIs or templates. Harvest homes remain encyclopedias, but readable under that bar. Clarifying the landing page is allowed; returning command encyclopedias or dashboard internals to the landing page is not.
 
 ## Consequences
 
-**Alternative that lost:** Keep one README that is both product page and maintainer encyclopedia (current). Or add a second user README or a contributing guide so the GitHub page can stay a dump.
+**Alternative that lost:** Keep one README that is both product page and maintainer encyclopedia (current). Or add a second user README or a contributing guide so the GitHub page can stay a dump. Or treat companion notes as unlimited dumps where “find anything” includes long API and template walls, so operators and agents still hunt after the split.
 
-**Why this wins:** The document people are shown becomes a product page they can finish. Flags, layouts, and dashboard rules remain findable in notes that already exist, so maintainers are not asked to invent a parallel user manual. One landing page plus companions beats two user READMEs.
+**Why this wins:** The document people are shown becomes a product page they can finish. Flags, layouts, and dashboard rules remain findable in notes that already exist, so maintainers are not asked to invent a parallel user manual. One landing page plus companions beats two user READMEs. A hard cut on companions keeps that memory usable: durable constraints and pointers beat wall-of-text dumps without undoing the landing/companion split or inventing a second user guide.
 
 **What this locks / rules out:**
 
 - The package README is the only operator-shown product page. A second user README and a contributing guide for this split are out.
-- Brand identity on that page is a centered first-row high-resolution true-transparent illustration (same punched-through family as the browser tab icon, not an opaque filled dump, not a pixelated downsample), then the product name as the title, then the one-line pitch — not inline on the title line, not a first-viewport dominant hero. The illustration does not replace name or opening; missing illustration must not blank that prose. This record does not change tab icons or the report heading mark.
+- Brand identity on that page is a centered first-row high-resolution true-transparent illustration (same punched-through family as the browser tab icon, not an opaque filled dump, not a pixelated downsample), then the product name as the title, then the one-line pitch — not inline on the title line, not a first-viewport dominant hero. The illustration does not replace name or opening; missing illustration must not blank that prose. This record does not change tab icons or the report heading mark. ADR-0012 centered first-row illustration order stays intact.
 - A Features encyclopedia heading is not required. Outcomes may live in the opening or “what it is.” Name, opening pitch, and (when present) the first-row illustration remain required. After this record is accepted, tests that still require a Features heading or an inline composed header may be rewritten to match this Then; they must not drop name, opening, or illustration.
 - No table of contents once the page is short. No Notes section on the landing page.
 - Landing-page commands: install, serve the GUI, two or three others, plus a route to the CLI notes. Remaining commands and flags are not on the landing page.
 - Landing-page dashboard: tab names, toolbar names, one-sentence jobs (triage / apply / skills / companies), and a route to the dashboard notes. Score-badge arithmetic, list-size internals, merge-dialog rules, and promote/avoid rules are not on the landing page.
 - How to run: current Python, virtual environment, one install line for clone-as-folder; one sentence for nested project folder. Not a two-layout encyclopedia.
 - Your files: short list only; no schema table on the landing page.
-- Agent guide: operator story on the landing page; encyclopedias in companions. Internal flags and migration trivia stay out of landing-page feature bullets.
-- Stuffing flags, list-size internals, merge rules, or promote/avoid rules back onto the landing page is invalid even if the product story is also present.
+- Agent guide: operator story on the landing page; encyclopedias in companions. Internal flags and migration trivia stay out of landing-page feature bullets. Stale “composed header” or nested-first quick-start lore in the agent guide is invalid against this split.
+- Companion notes (command encyclopedia, language-model notes, dashboard internals, and harvest homes for core paths, config, and database) prioritize durable constraints and pointers. Wall-of-text API or template prose in those notes fails the hard-cut bar. “Find anything including API walls” loses to readable memory.
+- Clarifying the landing page without encyclopedia return is allowed. Stuffing flags, list-size internals, merge rules, or promote/avoid rules back onto the landing page is invalid even if the product story is also present.
 
 ## Scenarios
 
@@ -64,6 +71,10 @@ The operator reads the dashboard part of the landing page. Maintainer dashboard 
 ### S4 — What the product does without a Features encyclopedia heading
 
 A visitor looks for what the product does. Outcomes may be in the opening or “what it is.” A Features heading is optional. The first-row centered illustration, then product name, then pitch still hold.
+
+### S5 — Companion notes keep harvested detail; no second product page
+
+An operator or agent opens the companion notes that hold remaining commands or dashboard internals. Those notes must still contain that harvested detail, must not become a second operator product-story page, and must not be replaced by a second user README. Hard-cut style (constraints and pointers over API walls) stays in Decision and Consequences, not as a matrix judgment.
 
 ## Behavior
 
@@ -94,3 +105,11 @@ A visitor looks for what the product does. Outcomes may be in the opening or “
 |------|-------|------|------|
 | Success | Outcomes live in the opening or a short what-it-is and there is no Features encyclopedia heading | The visitor looks for what the product does | They still find the centered first-row illustration, then the product name as the title, then the opening pitch, and outcome prose in the opening or what-it-is; a Features heading is not required |
 | Empty | There is no Features heading and no outcome prose in the opening or what-it-is | The visitor looks for what the product does | The landing page is invalid: name and opening identity are not enough without a statement of what the product does |
+
+### S5
+
+| Case | Given | When | Then |
+|------|-------|------|------|
+| Success | Companion notes hold the remaining-command encyclopedia and the dashboard internals moved off the landing page | An operator or agent opens those notes for remaining commands or dashboard internals | Those notes still contain the remaining-command flags and the dashboard internals that left the landing page; they do not present a second operator product-story page (competing quick-start-and-outcomes landing); there is no second user README; the landing page still does not contain that encyclopedia |
+| Empty | Companion notes no longer contain the remaining-command flags or dashboard internals moved off the landing page | An operator or agent looks for that remaining detail | Those notes are invalid: the remaining-command flags and dashboard internals that left the landing page must still be present in those notes; deleting that harvested encyclopedia is not the cut |
+| Failure that matters | A second user README exists for the split, or the landing page regained remaining-command flags or score-badge / list-size / merge / promote-avoid internals | An operator or agent looks for remaining commands or dashboard internals | That state is invalid |
