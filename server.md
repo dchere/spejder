@@ -5,7 +5,7 @@ Provides an interactive dashboard (web GUI) to review extracted jobs and view th
 
 **Public API:**
 - `from spejder.server import create_app, start_server` — package re-exports only these two names (not rescore/LLM symbols).
-- `create_app(...)`: FastAPI factory; stores a `ServerRuntime` on `app.state.runtime`. Handlers read that state (via `Depends(get_runtime)`); they do not close over factory kwargs. `get_title_translation_llm` is kept on runtime for signature stability (unused in handlers). `runtime_profile` is an `AppConfig`; the public parameter type stays `dict`. Optional `skills_rematerialize`; when omitted, `create_app` builds a `SkillsRematerializeCoordinator` so clean-skills rematerialize works in tests and standalone app factories.
+- `create_app(...)`: FastAPI factory; stores a `ServerRuntime` on `app.state.runtime`. Handlers read that state (via `Depends(get_runtime)`); they do not close over factory kwargs. `get_title_translation_llm` is kept on runtime for signature stability (unused in handlers). `runtime_profile` is an `AppConfig`; the public parameter type stays `dict`. Optional `skills_rematerialize`; when omitted, `create_app` builds a `SkillsRematerializeCoordinator` so clean-skills rematerialize works in tests and standalone app factories. Brand files live in-repo under `spejder/static/` and `create_app` mounts that directory at `/static` with `check_dir=False` (missing static dir does not block GUI bind; missing files 404) so GUI HTML is not limited to `report_dir`. [ADR-0012](docs/adr/0012-site-brand-mark-favicon-report-heading-readme.md).
 - `start_server(host, port, app_factory_kwargs, on_bound=None)` — `errno.EADDRINUSE` port probe (`port`…`port+20`), print live URL, then optional `on_bound(host, selected_port)` (after selection/print, before `server.run()`); programmatic `uvicorn.Config` + `uvicorn.Server` (not `uvicorn.run`); wires `runtime.request_shutdown` to a short daemon `threading.Timer` that prints `Shutting down Spejder GUI server.` and sets `server.should_exit = True` so the HTTP 200 can flush first; still imported from `spejder.server`. Optional `on_bound` keeps package re-exports stable.
 - **Bound port:** When preferred `server_port` is busy, auto-open and any post-bind URL messaging that should match the live server use the actually bound port (not the requested preferred port).
 
@@ -15,7 +15,7 @@ Provides an interactive dashboard (web GUI) to review extracted jobs and view th
 |------|------|
 | `__init__.py` | Re-export `create_app`, `start_server` only |
 | `context.py` | `ServerRuntime` dataclass + `get_runtime` |
-| `app.py` | `create_app` (CORS, `include_router` ×7, static mount last) and `start_server` |
+| `app.py` | `create_app` (CORS, `include_router` ×7, in-repo `/static` then `report_dir` mount last) and `start_server` |
 | `routers/jobs.py` | `/api/feedback`, `/applied`, `/interview`, `/interview/stopped`, `/interview/feedback`, `/viewed`, `/hidden`, `/job/delete`, `/job/clean-skills` |
 | `routers/jobs_applied_extras.py` | `/api/applied/raw-text`, `/api/applied/cover-letter/request`, `/api/applied/cover-letter` |
 | `routers/skills.py` | `/api/skill/user\|learn\|unwanted\|sync-from-cv` (profile exclusive-list toggles + CV→`user_skills` sync + `rescore_active_jobs` when the list changed; sync-from-CV use-time re-check via Profile [ADR-0011](docs/adr/0011-profile-path-validity-ownership-and-cues.md)) |

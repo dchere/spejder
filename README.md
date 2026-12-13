@@ -2,6 +2,8 @@
 
 Local CLI for parsing job emails (`.eml`), storing positions in SQLite, scoring relevance from a profile, extracting skills, and triaging in a browser dashboard.
 
+<img src="static/brand-illustration.png" alt="" width="160" />
+
 ## Writing
 
 Posts about Spejder:
