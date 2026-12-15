@@ -4,6 +4,8 @@
 
 **Outcome record — Company merge Promote respects Touched** ([ADR-0002](../docs/adr/0002-merge-promote-respects-touched.md))
 
+**Outcome record — Places catalog like Companies** ([ADR-0015](../docs/adr/0015-places-catalog-like-companies.md)) — Places tab, Promote/Avoid/merge/aliases/pages, unused prune, and Touched priority mirror this Companies catalog pattern; place-specific harvest lives with dashboard / jobs notes when Places ships.
+
 **Outcome record — Company Avoid flag**
 
 **Problem:**

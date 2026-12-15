@@ -1,5 +1,5 @@
 """Active-scope rescore batch helpers."""
-from typing import Optional
+from typing import Optional, Union
 
 from spejder.config import AppConfig
 from spejder.db import (
@@ -7,8 +7,10 @@ from spejder.db import (
     get_jobs_for_active_rescore,
     get_jobs_for_scoring,
     get_promoted_company_keys,
+    get_promoted_place_keys,
     update_jobs_relevance,
 )
+from spejder.db.connection import _connect
 from spejder.extractors.skill_extractor import get_job_skills_filtered
 from spejder.jobs.scoring import score_relevance, _load_skill_patterns
 
@@ -35,6 +37,7 @@ def _rescore_row(
     skill_patterns: list[tuple[str, str]],
     easy_apply_cache: dict[str, bool],
     applied_company_keys: Optional[set[str]] = None,
+    applied_place_keys: Optional[set[str]] = None,
 ) -> bool:
     rid = int(row.get("id", 0) or 0)
     if not rid:
@@ -54,6 +57,8 @@ def _rescore_row(
         cached_required_skills=cached_skills if cached_skills else None,
         company=str(row.get("company") or ""),
         applied_company_keys=applied_company_keys,
+        place=str(row.get("place") or ""),
+        applied_place_keys=applied_place_keys,
     )
 
     if int(row.get("applied", 0) or 0) == 1:
@@ -82,6 +87,7 @@ def rescore_jobs_if_active(db_path: str, profile: AppConfig, job_ids: list[int])
     skill_patterns = _load_skill_patterns(db_path, profile)
     easy_apply_cache: dict[str, bool] = {}
     applied_company_keys = get_promoted_company_keys(db_path)
+    applied_place_keys = get_promoted_place_keys(db_path)
     rescored = 0
     for row in rows:
         if _rescore_row(
@@ -91,6 +97,7 @@ def rescore_jobs_if_active(db_path: str, profile: AppConfig, job_ids: list[int])
             skill_patterns=skill_patterns,
             easy_apply_cache=easy_apply_cache,
             applied_company_keys=applied_company_keys,
+            applied_place_keys=applied_place_keys,
         ):
             rescored += 1
     return rescored
@@ -104,6 +111,7 @@ def rescore_active_jobs(db_path: str, profile: AppConfig) -> int:
     skill_patterns = _load_skill_patterns(db_path, profile)
     easy_apply_cache: dict[str, bool] = {}
     applied_company_keys = get_promoted_company_keys(db_path)
+    applied_place_keys = get_promoted_place_keys(db_path)
     rescored = 0
     for row in rows:
         if not job_in_active_rescore_scope(row):
@@ -115,9 +123,30 @@ def rescore_active_jobs(db_path: str, profile: AppConfig) -> int:
             skill_patterns=skill_patterns,
             easy_apply_cache=easy_apply_cache,
             applied_company_keys=applied_company_keys,
+            applied_place_keys=applied_place_keys,
         ):
             rescored += 1
     return rescored
+
+
+def _job_places_by_id(
+    db_path: str, job_ids: Union[list[int], set[int]]
+) -> dict[int, str]:
+    """Load place strings for the given job ids only (not the full jobs table)."""
+    ids = sorted({int(jid) for jid in job_ids if int(jid or 0) > 0})
+    if not ids:
+        return {}
+    conn = _connect(db_path)
+    try:
+        cur = conn.cursor()
+        placeholders = ",".join("?" * len(ids))
+        cur.execute(
+            f"SELECT id, COALESCE(place, '') FROM jobs WHERE id IN ({placeholders})",
+            ids,
+        )
+        return {int(job_id): str(place or "") for job_id, place in cur.fetchall()}
+    finally:
+        conn.close()
 
 
 def apply_relevance(
@@ -132,6 +161,10 @@ def apply_relevance(
 
     easy_apply_cache: dict[str, bool] = {}
     applied_company_keys = get_promoted_company_keys(db_path)
+    applied_place_keys = get_promoted_place_keys(db_path)
+    # get_jobs_for_scoring omits place (queries_refresh outside Places task files);
+    # load place only for the scoring row ids.
+    place_by_id = _job_places_by_id(db_path, [int(r["id"]) for r in rows_dict])
     pending_updates: list[tuple[int, float, str, int, str]] = []
 
     for rid, source, title, company, position_link, raw_text, relevance_reason in rows:
@@ -154,6 +187,8 @@ def apply_relevance(
             cached_required_skills=cached_skills if cached_skills else None,
             company=company or "",
             applied_company_keys=applied_company_keys,
+            place=place_by_id.get(int(rid), ""),
+            applied_place_keys=applied_place_keys,
         )
         pending_updates.append((rid, score, reason, relevant, category))
         if relevant:
@@ -178,10 +213,12 @@ def rescore_job_by_id(db_path: str, profile: AppConfig, job_id: int) -> bool:
     position_link = job_dict["position_link"]
     raw_text = job_dict["raw_text"]
     applied = job_dict["applied"]
+    place = _job_places_by_id(db_path, [int(rid)]).get(int(rid), "")
 
     skill_patterns = _load_skill_patterns(db_path, profile)
     cached_skills = get_job_skills_filtered(db_path, rid, profile) if rid else []
     applied_company_keys = get_promoted_company_keys(db_path)
+    applied_place_keys = get_promoted_place_keys(db_path)
 
     composed = f"{title or ''}\n{company or ''}\n{raw_text or ''}"
     score, reason, relevant, category = score_relevance(
@@ -194,6 +231,8 @@ def rescore_job_by_id(db_path: str, profile: AppConfig, job_id: int) -> bool:
         cached_required_skills=cached_skills if cached_skills else None,
         company=company or "",
         applied_company_keys=applied_company_keys,
+        place=place,
+        applied_place_keys=applied_place_keys,
     )
 
     if int(applied or 0) == 1:

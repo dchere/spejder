@@ -37,6 +37,7 @@ from spejder.workflows.progress_eta import (
     skills_eta_store_path,
 )
 from spejder.workflows.company_catalog import run_empty_company_prune
+from spejder.workflows.place_catalog import run_empty_place_prune
 from spejder.workflows.profile_learning import run_profile_keyword_learning
 from spejder.workflows.skill_hygiene import run_skill_hygiene_stages
 from spejder.workflows.sync_log import (
@@ -534,6 +535,18 @@ def run_inbox_sync(context: GuiSyncContext) -> InboxSyncResult:
         if pruned_empty:
             context.queue_dashboard_rebuild(
                 reason=f"empty companies pruned (count={len(pruned_empty)})"
+            )
+
+        pruned_empty_places = run_empty_place_prune(
+            context.db_path,
+            on_stage=lambda stage_id, message: _emit_stage(context, stage_id, message),
+        )
+        print(
+            f"Background sync: pruned empty places (count={len(pruned_empty_places)})"
+        )
+        if pruned_empty_places:
+            context.queue_dashboard_rebuild(
+                reason=f"empty places pruned (count={len(pruned_empty_places)})"
             )
 
         print(

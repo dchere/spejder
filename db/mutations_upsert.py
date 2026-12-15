@@ -152,6 +152,23 @@ def upsert_job(db_path: str, job: dict) -> bool:
                         "UPDATE jobs SET viewed=1, hidden=0, updated_at=? WHERE id=?",
                         (now, job_id),
                     )
+            # Early viewed when catalog place has Avoid (same txn, before commit).
+            from .places import resolve_place_cur
+            from .places_flags import PLACE_FLAG_AVOID, place_has_flag
+
+            place_ref = resolve_place_cur(cur, place)
+            if place_ref.id is not None and job_id > 0:
+                cur.execute(
+                    "SELECT COALESCE(flags, 0) FROM places WHERE id=?",
+                    (int(place_ref.id),),
+                )
+                place_flags_row = cur.fetchone()
+                place_flags = int(place_flags_row[0] or 0) if place_flags_row else 0
+                if place_has_flag(place_flags, PLACE_FLAG_AVOID):
+                    cur.execute(
+                        "UPDATE jobs SET viewed=1, hidden=0, updated_at=? WHERE id=?",
+                        (now, job_id),
+                    )
             conn.commit()
             return is_new_record
 

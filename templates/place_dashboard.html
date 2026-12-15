@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Place Positions: {{ safe_place_label }}</title>
+        <link rel="icon" type="image/png" href="/static/favicon.png" />
+        <style>
+            {% include "partials/dashboard_chrome.css" %}
+            .place-page-heading { margin: 0 0 12px 0; }
+            .place-page-heading h1 { margin-bottom: 4px; }
+            .place-total { margin: 0; color: #555; }
+            .place-aliases { margin: 8px 0 0 0; }
+            .place-aliases > summary {
+                cursor: pointer;
+                list-style: none;
+            }
+            .place-aliases > summary::-webkit-details-marker { display: none; }
+            .place-aliases > summary::before {
+                content: "▸";
+                display: inline-block;
+                margin-right: 0.35em;
+                font-size: 1rem;
+                font-weight: 700;
+            }
+            .place-aliases[open] > summary::before { content: "▼"; }
+            .place-aliases > summary h2 {
+                display: inline;
+                margin: 0;
+                font-size: 1rem;
+                font-weight: 700;
+            }
+            .place-aliases ul { margin: 6px 0 0 0; padding-left: 1.25rem; color: #555; font-size: 13px; }
+            .place-aliases li { margin: 2px 0; }
+            .rename-place-btn { border: 1px solid #0a58ca; color: #0a58ca; background: #fff; border-radius: 6px; padding: 6px 10px; cursor: pointer; font-size: 13px; }
+            .place-delete-btn { border: 1px solid #cc8c8c; color: #7b1111; background: #fff; border-radius: 6px; padding: 6px 10px; cursor: pointer; font-size: 13px; }
+            .place-back-btn { border: 1px solid #333; color: #222; background: #fff; border-radius: 6px; padding: 6px 10px; cursor: pointer; font-size: 13px; }
+            {% include "partials/dashboard_card_corners.css" %}
+        </style>
+    </head>
+    <body>
+        <header class="place-page-heading">
+            <h1>{{ safe_place_label }} Positions</h1>
+            <p class="place-total">Total in DB: {{ len_place_items }}</p>
+            {% if aliases %}
+            <details class="place-aliases">
+                <summary><h2>Aliases ({{ aliases|length }})</h2></summary>
+                <ul>
+                    {% for alias in aliases %}
+                    <li>{{ alias|e }}</li>
+                    {% endfor %}
+                </ul>
+            </details>
+            {% endif %}
+        </header>
+        <div class="controls">
+            <button id="btn-relevant" class="mode-btn active" type="button">Relevant ({{ len_relevant_items }})</button>
+            <button id="btn-not-relevant" class="mode-btn" type="button">Not relevant ({{ len_not_relevant_items }})</button>
+            <button id="btn-applied" class="mode-btn" type="button">Applied ({{ len_applied_items }})</button>
+            <button id="btn-interview" class="mode-btn" type="button">Interview ({{ len_interview_items }})</button>
+            <button id="btn-stopped" class="mode-btn" type="button">Stopped ({{ len_stopped_items }})</button>
+            <button id="btn-edited-today" class="mode-btn" type="button">Edited today ({{ len_viewed_today_items }})</button>
+            <div class="controls-actions">
+                {% if place_id %}
+                <button type="button" class="rename-place-btn" onclick="renamePlaceOnPage({{ place_id }}, {{ place_label_js }}, this)">Rename</button>
+                <button type="button" class="place-delete-btn" onclick="deletePlaceOnPage({{ place_id }}, {{ place_label_js }}, {{ len_place_items }}, this)">Delete</button>
+                {% endif %}
+                <button type="button" class="place-back-btn" onclick="backToFullReport()">Back</button>
+            </div>
+        </div>
+        <section id="panel-relevant" class="grid">{{ relevant_cards }}</section>
+        <section id="panel-not-relevant" class="grid hidden">{{ not_relevant_cards }}</section>
+        <section id="panel-applied" class="grid hidden">{{ applied_cards }}</section>
+        <section id="panel-interview" class="grid hidden">{{ interview_cards }}</section>
+        <section id="panel-stopped" class="grid hidden">{{ stopped_cards }}</section>
+        <section id="panel-edited-today" class="grid hidden">{{ viewed_today_cards }}</section>
+        <script>
+            const btnRelevant = document.getElementById('btn-relevant');
+            const btnNotRelevant = document.getElementById('btn-not-relevant');
+            const btnEditedToday = document.getElementById('btn-edited-today');
+            const btnApplied = document.getElementById('btn-applied');
+            const btnInterview = document.getElementById('btn-interview');
+            const btnStopped = document.getElementById('btn-stopped');
+            const panelRelevant = document.getElementById('panel-relevant');
+            const panelNotRelevant = document.getElementById('panel-not-relevant');
+            const panelEditedToday = document.getElementById('panel-edited-today');
+            const panelApplied = document.getElementById('panel-applied');
+            const panelInterview = document.getElementById('panel-interview');
+            const panelStopped = document.getElementById('panel-stopped');
+            const appliedStagePanels = [panelApplied, panelInterview, panelStopped];
+
+            function apiUrl(path) {
+                if (window.location.protocol === 'file:') {
+                    return `http://127.0.0.1:8765${path}`;
+                }
+                return path;
+            }
+
+            function backToFullReport() {
+                location.href = apiUrl('/report.html');
+            }
+
+            {% if place_id %}
+            async function renamePlaceOnPage(placeId, displayName, btnEl) {
+                const current = displayName || '';
+                const nextName = prompt('Rename place to:', current);
+                if (nextName === null) return;
+                const trimmed = nextName.trim();
+                if (!trimmed) {
+                    alert('Display name is required');
+                    return;
+                }
+                if (trimmed === current.trim()) return;
+                if (btnEl) btnEl.disabled = true;
+                try {
+                    const response = await fetch(apiUrl('/api/place/rename'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            place_id: Number(placeId),
+                            display_name: trimmed,
+                        }),
+                    });
+                    const data = await response.json();
+                    if (!response.ok || !data.ok) {
+                        throw new Error(data.error || 'Request failed');
+                    }
+                    location.href = apiUrl('/place.html?place=' + encodeURIComponent(trimmed));
+                } catch (err) {
+                    alert(`Failed to rename place: ${err.message}`);
+                    if (btnEl) btnEl.disabled = false;
+                }
+            }
+
+            async function deletePlaceOnPage(placeId, displayName, jobCount, btnEl) {
+                const name = displayName || '';
+                const jobs = Number(jobCount) || 0;
+                if (!confirm(
+                    `Delete place "${name}" and its ${jobs} job(s)? This cannot be undone.`
+                )) {
+                    return;
+                }
+                if (btnEl) btnEl.disabled = true;
+                try {
+                    const response = await fetch(apiUrl('/api/place/delete'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            place_id: Number(placeId),
+                        }),
+                    });
+                    const data = await response.json();
+                    if (!response.ok || !data.ok) {
+                        throw new Error(data.error || 'Request failed');
+                    }
+                    location.href = apiUrl('/report.html');
+                } catch (err) {
+                    alert(`Failed to delete place: ${err.message}`);
+                    if (btnEl) btnEl.disabled = false;
+                }
+            }
+            {% endif %}
+
+
+            function ensureEmptyState(panel) {
+                const hasCards = panel.querySelector('.card') !== null;
+                let emptyEl = panel.querySelector('.empty');
+                if (!hasCards && !emptyEl) {
+                    emptyEl = document.createElement('p');
+                    emptyEl.className = 'empty';
+                    emptyEl.textContent = 'No records found.';
+                    panel.appendChild(emptyEl);
+                }
+                if (hasCards && emptyEl) {
+                    emptyEl.remove();
+                }
+            }
+
+            function bumpPanelTotal(panel, delta) {
+            }
+
+            function refreshCounts() {
+                btnRelevant.textContent = `Relevant (${panelRelevant.querySelectorAll('.card').length})`;
+                btnNotRelevant.textContent = `Not relevant (${panelNotRelevant.querySelectorAll('.card').length})`;
+                btnEditedToday.textContent = `Edited today (${panelEditedToday.querySelectorAll('.card').length})`;
+                btnApplied.textContent = `Applied (${panelApplied.querySelectorAll('.card').length})`;
+                btnInterview.textContent = `Interview (${panelInterview.querySelectorAll('.card').length})`;
+                btnStopped.textContent = `Stopped (${panelStopped.querySelectorAll('.card').length})`;
+                ensureEmptyState(panelRelevant);
+                ensureEmptyState(panelNotRelevant);
+                ensureEmptyState(panelEditedToday);
+                ensureEmptyState(panelApplied);
+                ensureEmptyState(panelInterview);
+                ensureEmptyState(panelStopped);
+            }
+
+            function setMode(mode) {
+                const isRelevant = mode === 'relevant';
+                const isNotRelevant = mode === 'not relevant';
+                const isEditedToday = mode === 'edited today';
+                const isApplied = mode === 'applied';
+                const isInterview = mode === 'interview';
+                const isStopped = mode === 'stopped';
+                panelRelevant.classList.toggle('hidden', !isRelevant);
+                panelNotRelevant.classList.toggle('hidden', !isNotRelevant);
+                panelEditedToday.classList.toggle('hidden', !isEditedToday);
+                panelApplied.classList.toggle('hidden', !isApplied);
+                panelInterview.classList.toggle('hidden', !isInterview);
+                panelStopped.classList.toggle('hidden', !isStopped);
+                btnRelevant.classList.toggle('active', isRelevant);
+                btnNotRelevant.classList.toggle('active', isNotRelevant);
+                btnEditedToday.classList.toggle('active', isEditedToday);
+                btnApplied.classList.toggle('active', isApplied);
+                btnInterview.classList.toggle('active', isInterview);
+                btnStopped.classList.toggle('active', isStopped);
+            }
+
+            {% include "partials/dashboard_card_stage.js" %}
+            {% include "partials/dashboard_card_actions.js" %}
+            {% include "partials/dashboard_card_applied_extras.js" %}
+            btnRelevant.addEventListener('click', () => setMode('relevant'));
+            btnNotRelevant.addEventListener('click', () => setMode('not relevant'));
+            btnApplied.addEventListener('click', () => setMode('applied'));
+            btnInterview.addEventListener('click', () => setMode('interview'));
+            btnStopped.addEventListener('click', () => setMode('stopped'));
+            btnEditedToday.addEventListener('click', () => setMode('edited today'));
+
+            async function setRelevant(jobId, isRelevant, inputEl) {
+                const signal = isRelevant ? 'relevant' : 'not relevant';
+                const card = inputEl.closest('.card');
+                const statusEl = card ? card.querySelector('.feedback-status') : null;
+                if (statusEl) statusEl.textContent = 'Saving...';
+                try {
+                    const response = await fetch(apiUrl('/api/feedback'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ job_id: jobId, signal })
+                    });
+                    const data = await response.json();
+                    if (!response.ok || !data.ok) {
+                        throw new Error(data.error || 'Request failed');
+                    }
+                    const appliedCheckbox = card ? card.querySelector('.applied-wrap input') : null;
+                    const viewedCheckbox = card ? card.querySelector('.viewed-wrap input') : null;
+                    if (signal === 'not relevant') {
+                        if (appliedCheckbox) appliedCheckbox.checked = false;
+                        const interviewCheckbox = card ? card.querySelector('.interview-wrap input') : null;
+                        const stoppedCheckbox = card ? card.querySelector('.stopped-wrap input') : null;
+                        if (interviewCheckbox) interviewCheckbox.checked = false;
+                        if (stoppedCheckbox) stoppedCheckbox.checked = false;
+                        if (card) removeCompanyFeedbackUI(card);
+                        if (viewedCheckbox && !viewedCheckbox.checked) {
+                            const viewedResponse = await fetch(apiUrl('/api/viewed'), {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ job_id: jobId, viewed: true })
+                            });
+                            const viewedData = await viewedResponse.json();
+                            if (!viewedResponse.ok || !viewedData.ok) {
+                                throw new Error(viewedData.error || 'Failed to update viewed');
+                            }
+                            viewedCheckbox.checked = true;
+                        }
+                    }
+                    if (card) {
+                        const isViewedNow = Boolean(viewedCheckbox && viewedCheckbox.checked);
+                        if (appliedCheckbox && appliedCheckbox.checked) {
+                            moveCardToAppliedStage(card);
+                        } else if (isViewedNow) {
+                            if (card.parentElement !== panelEditedToday) panelEditedToday.prepend(card);
+                        } else {
+                            const targetPanel = signal === 'relevant' ? panelRelevant : panelNotRelevant;
+                            if (card.parentElement !== targetPanel) targetPanel.prepend(card);
+                        }
+                    }
+                    if (statusEl) statusEl.textContent = `Saved: ${signal}`;
+                    refreshCounts();
+                    if (signal === 'not relevant') {
+                        await cleanJobSkills(jobId, inputEl, { preserveViewed: true });
+                    }
+                } catch (err) {
+                    if (statusEl) statusEl.textContent = `Error: ${err.message}. Start: python -m spejder.cli serve-gui`;
+                    inputEl.checked = !isRelevant;
+                }
+            }
+
+            async function setViewed(jobId, viewed, inputEl) {
+                const card = inputEl.closest('.card');
+                const statusEl = card ? card.querySelector('.feedback-status') : null;
+                if (statusEl) statusEl.textContent = 'Saving...';
+                try {
+                    const response = await fetch(apiUrl('/api/viewed'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ job_id: jobId, viewed })
+                    });
+                    const data = await response.json();
+                    if (!response.ok || !data.ok) {
+                        throw new Error(data.error || 'Request failed');
+                    }
+                    if (card) {
+                        const relevantCheckbox = card.querySelector('.relevant-wrap input');
+                        const appliedCheckbox = card.querySelector('.applied-wrap input');
+                        const interviewCheckbox = card.querySelector('.interview-wrap input');
+                        const stoppedCheckbox = card.querySelector('.stopped-wrap input');
+                        if (!viewed) {
+                            if (appliedCheckbox) appliedCheckbox.checked = false;
+                            if (interviewCheckbox) interviewCheckbox.checked = false;
+                            if (stoppedCheckbox) stoppedCheckbox.checked = false;
+                            removeCardFromAppliedStages(card);
+                            const targetPanel = relevantCheckbox && relevantCheckbox.checked ? panelRelevant : panelNotRelevant;
+                            if (card.parentElement !== targetPanel) targetPanel.prepend(card);
+                        } else {
+                            if (!appliedStagePanels.includes(card.parentElement)) {
+                                if (card.parentElement !== panelEditedToday) panelEditedToday.prepend(card);
+                            }
+                        }
+                    }
+                    if (statusEl) statusEl.textContent = `Saved: ${viewed ? 'viewed' : 'unviewed'}`;
+                    refreshCounts();
+                } catch (err) {
+                    if (statusEl) statusEl.textContent = `Error: ${err.message}. Start: python -m spejder.cli serve-gui`;
+                    inputEl.checked = !viewed;
+                }
+            }
+
+            window.setRelevant = setRelevant;
+            window.setViewed = setViewed;
+            window.setApplied = setApplied;
+            window.setOnInterview = setOnInterview;
+            window.setInterviewStopped = setInterviewStopped;
+            window.setHidden = setHidden;
+            window.deleteJob = deleteJob;
+            window.cleanJobSkills = cleanJobSkills;
+            window.saveCompanyFeedback = saveCompanyFeedback;
+            window.appendAppliedRawText = appendAppliedRawText;
+            window.setCoverLetterRequested = setCoverLetterRequested;
+            window.saveCoverLetter = saveCoverLetter;
+            refreshCounts();
+        </script>
+    </body>
+</html>
