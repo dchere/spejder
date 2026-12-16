@@ -33,7 +33,7 @@ Repository pattern — single source of truth for SQLite. Callers use Python str
 - Provider link-normalization / `_provider_from_link` contracts (Mandrill unwrap, host shapes, duplicate recognition in parsers): owned in [`jobs.md`](jobs.md) (`parsing/links.py`); db `utils._normalize_position_link` stays the shared canonicalizer.
 - 90-day prune exempts only `applied=1 AND (on_interview OR interview_stopped)`. Soft-hidden get no retention exemption.
 - Company Avoid / Promote / merge: flag bits + bulk Yes/No/Cancel semantics owned in [`company_catalog.md`](workflows/company_catalog.md); db implements bits and membership mutations without inventing a parallel Avoid skip path.
-- `ensure_db` must not rewrite `IT-DAY Job Portal` source labels during provider backfill.
+- `ensure_db` must not rewrite `IT-DAY Job Portal` or `State of Denmark` (`SOD_PORTAL_SOURCE`) source labels during provider backfill (`maintenance.py` portal allowlist).
 
 **Public surface (representative; full names in modules above):**
 `init_db`, `ensure_db`, `upsert_job`, `get_jobs_by_category_triage_window`, `get_viewed_today_jobs`, applied/interview/stopped getters, `get_promoted_company_keys`, skill/bad-ngram CRUD, `clean_job_skills`, company merge/rename/delete/list.

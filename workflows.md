@@ -25,7 +25,7 @@ Core orchestration for CLI commands, GUI background sync, and heavy multi-step p
 | `sync_log.py` | Append-only `{report_dir}/sync.log` writer for GUI sync and `process-inbox`; mirrors events to stdout as `sync …` |
 | `skill_hygiene.py` | Shared skill hygiene stages for GUI sync and `process-inbox`: `run_skill_hygiene_stages` (blocked DB cleanup → stale low-share cleanup → bad-cloud seed/recalibrate) plus `run_stale_skill_cleanup` |
 | `profile_learning.py` | Shared post-hygiene profile keyword learning: `run_profile_keyword_learning` (stage `profile_learning`, wraps `update_profile_from_db_signals`, dirty split: `keywords_changed` / `suggestions_changed`) |
-| `portal_sync.py` | External job portal sync (IT-DAY); gated by `itday_portal_sync_enabled` |
+| `portal_sync.py` | External job portal sync (IT-DAY; State of Denmark membership board per [ADR-0016](docs/adr/0016-state-of-denmark-membership-portal.md)); gated by profile portal flags |
 | `ingest_utils.py` | Per-file ingest stats + inbox file cleanup |
 | `inbox_report.py` | Inbox relevant-job summaries + HTML dashboard write |
 | `job_enrichment.py` | Facade re-exporting job enrichment helpers |
@@ -54,7 +54,7 @@ Core orchestration for CLI commands, GUI background sync, and heavy multi-step p
 **Dashboard rebuild:** `DashboardRebuildQueue` (`workflows/dashboard.py`) loads Relevant / Not relevant via `get_jobs_by_category_triage_window` (L = max non-hidden; soft-hidden in the score-order walk are extras) and badge totals via `get_jobs_count_by_category(..., exclude_hidden=False)` so soft-hidden count in **N**; three applied-stage query subsets — `get_applied_jobs`, `get_interview_jobs`, and `get_stopped_interview_jobs` (including soft-hidden) — plus Edited today via `build_viewed_today_dashboard_records` (includes soft-hidden). Helpers live in `dashboard_records.py`, imported via `dashboard.py`. Inbox report writes (`write_inbox_dashboard_report`) and enrichment report writes (`enrichment.py` after `refresh-descriptions`) use the same triage-window panel fetch + uncapped **N** counts; broader skill/description materialize stays upstream of those writers.
 
 **GUI background sync** (`run_inbox_sync` in `gui_sync.py`):
-0. Sync IT-DAY job portal (when `itday_portal_sync_enabled`)
+0. Sync IT-DAY job portal (when `itday_portal_sync_enabled`); State of Denmark membership portal sync rides the same portal → ingest path ([ADR-0016](docs/adr/0016-state-of-denmark-membership-portal.md))
 0b. Post-portal company+title dedupe when `inserted_new > 0` (overlaps with existing LinkedIn/Jobindex drop before inbox ingest)
 1. Ingest inbox (or backfill missing descriptions)
 2. Delete processed inbox files

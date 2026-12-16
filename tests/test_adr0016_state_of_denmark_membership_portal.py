@@ -1,0 +1,761 @@
+"""ADR-0016 use-case tests: State of Denmark membership portal.
+
+Integration / scenario tests only. Production seams expected via portal sync
+(Profile checkbox gate, shared portal → ingest, listing + detail enrichment,
+membership session + browser-login open/wait/persist). Missing seams fail as
+AssertionError (not collection / import errors).
+
+Hermetic auth: S3 injects controllable open/wait/persist fakes — no real
+HubSpot passwords or network login.
+"""
+
+from __future__ import annotations
+
+import importlib
+import os
+import tempfile
+import unittest
+from typing import Any, Callable, Optional
+from unittest.mock import patch
+
+from spejder.config import AppConfig
+from spejder.db import ensure_db, upsert_job
+from spejder.db.connection import _connect
+from spejder.workflows.gui_sync import GuiSyncContext, run_inbox_sync
+
+
+SOD_SOURCE = "State of Denmark"
+SOD_LISTING_LINK = "https://careers.state-of-denmark.com/jobs/adr0016-one"
+SOD_DETAIL_LINK = "https://careers.state-of-denmark.com/jobs/adr0016-one/detail"
+
+# Widest board defaults (careers.state-of-denmark.com job-search query semantics).
+WIDEST_DEFAULT_FILTERS = {
+    "search": "",
+    "sector": "all",
+    "jobtype": "",
+    "region": "",
+    "jobtitles": "all",
+}
+
+THEN_S1_SUCCESS = (
+    "Sync runs fetch/ingest for that portal (it is not skipped as disabled)"
+)
+THEN_S1_FAILURE = "That portal is neither fetched nor ingested"
+THEN_S2_SUCCESS = (
+    "Fetch uses widest default filters; that position is discovered from the "
+    "listing; available posting/detail enrichment is applied; the new row "
+    "enters via the same portal → ingest path as other portals"
+)
+THEN_S2_EMPTY = (
+    "No new rows are ingested from this portal on that attempt"
+)
+THEN_S2_SECOND = (
+    "Those positions are not inserted again as new rows; sync still uses the "
+    "shared portal → ingest path"
+)
+THEN_S2_FAILURE = (
+    "That position is still discovered from the listing and continues on the "
+    "shared ingest path without that detail enrichment"
+)
+THEN_S3_SUCCESS = (
+    "Real browser login opens; after login a usable session is persisted "
+    "locally; fetch then proceeds with widest filters, listing discovery, "
+    "detail enrichment when available, and shared portal → ingest"
+)
+THEN_S3_FAILURE = (
+    "No usable session is persisted from that wait; this portal does not "
+    "ingest new rows on that attempt"
+)
+THEN_S3_UNATTENDED = (
+    "Spejder opens real browser login and waits; it does not skip this portal "
+    "or finish that portal step as a quiet no-login failure"
+)
+
+
+def _portal_sync():
+    try:
+        return importlib.import_module("spejder.workflows.portal_sync")
+    except ImportError as exc:
+        raise AssertionError(
+            "ADR-0016: missing spejder.workflows.portal_sync "
+            "(State of Denmark rides the existing portal → ingest path)"
+        ) from exc
+
+
+def _require(mod: Any, name: str, *, adr_label: str, then: str) -> Any:
+    obj = getattr(mod, name, None)
+    if obj is None:
+        raise AssertionError(f"{adr_label}: {then}")
+    return obj
+
+
+def _require_sod_sync(*, adr_label: str, then: str) -> Callable[..., dict[str, object]]:
+    return _require(
+        _portal_sync(),
+        "sync_state_of_denmark_portal",
+        adr_label=adr_label,
+        then=then,
+    )
+
+
+def _require_sod_enabled_flag(*, adr_label: str, then: str) -> str:
+    """Profile activation checkbox field for State of Denmark portal."""
+    field_name = "state_of_denmark_portal_sync_enabled"
+    if field_name not in AppConfig.model_fields:
+        raise AssertionError(f"{adr_label}: {then}")
+    return field_name
+
+
+def _profile_with_sod(*, enabled: bool, adr_label: str, then: str) -> AppConfig:
+    field = _require_sod_enabled_flag(adr_label=adr_label, then=then)
+    return AppConfig(**{field: enabled})
+
+
+def _is_widest_default_filters(filters: Any) -> bool:
+    if not isinstance(filters, dict):
+        return False
+    for key, expected in WIDEST_DEFAULT_FILTERS.items():
+        if key not in filters:
+            return False
+        if str(filters[key]).strip().lower() != str(expected).strip().lower():
+            return False
+    region = str(filters.get("region", "")).strip().lower()
+    if region not in ("", "all"):
+        return False
+    return True
+
+
+def _fetch_job(db_path: str, link: str) -> Optional[dict[str, Any]]:
+    conn = _connect(db_path)
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT company, title, source, raw_text FROM jobs "
+            "WHERE position_link=? LIMIT 1",
+            (link,),
+        )
+        row = cur.fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    return {
+        "company": row[0],
+        "title": row[1],
+        "source": row[2],
+        "raw_text": row[3],
+    }
+
+
+def _count_jobs(db_path: str, *, source: str | None = None) -> int:
+    conn = _connect(db_path)
+    try:
+        cur = conn.cursor()
+        if source is None:
+            cur.execute("SELECT COUNT(*) FROM jobs")
+        else:
+            cur.execute(
+                "SELECT COUNT(*) FROM jobs WHERE source=?",
+                (source,),
+            )
+        return int(cur.fetchone()[0])
+    finally:
+        conn.close()
+
+
+class _FakeMembershipAuth:
+    """Controllable open / wait / persist seam for hermetic S3 tests."""
+
+    def __init__(
+        self,
+        *,
+        complete_login: bool = True,
+        session: str = "adr0016-usable-session",
+    ) -> None:
+        self.complete_login = complete_login
+        self.session = session
+        self.open_calls: list[dict[str, Any]] = []
+        self.wait_calls: list[dict[str, Any]] = []
+        self.persist_calls: list[Any] = []
+
+    def open_browser_login(self, **kwargs: Any) -> None:
+        self.open_calls.append(dict(kwargs))
+
+    def wait_for_usable_session(self, **kwargs: Any) -> Any:
+        self.wait_calls.append(dict(kwargs))
+        if self.complete_login:
+            return self.session
+        return None
+
+    def persist_session(self, session: Any, **kwargs: Any) -> None:
+        self.persist_calls.append(session)
+
+
+class _FakeSodBoard:
+    """Listing + detail seams that record filter args for widest-default checks."""
+
+    def __init__(
+        self,
+        *,
+        listings: list[dict[str, Any]] | None = None,
+        detail_by_link: dict[str, dict[str, Any]] | None = None,
+        detail_failures: set[str] | None = None,
+    ) -> None:
+        self.listings = list(listings or [])
+        self.detail_by_link = dict(detail_by_link or {})
+        self.detail_failures = set(detail_failures or [])
+        self.fetch_calls: list[dict[str, Any]] = []
+        self.enrich_calls: list[str] = []
+
+    def fetch_listings(self, *, session: Any, filters: Any = None, **kwargs: Any):
+        self.fetch_calls.append(
+            {"session": session, "filters": filters, **kwargs}
+        )
+        return [dict(item) for item in self.listings]
+
+    def enrich_detail(self, entry: dict[str, Any], *, session: Any, **kwargs: Any):
+        link = str(entry.get("position_link") or "")
+        self.enrich_calls.append(link)
+        if link in self.detail_failures:
+            raise RuntimeError(f"detail unavailable for {link}")
+        detail = self.detail_by_link.get(link)
+        if detail is None:
+            return dict(entry)
+        merged = dict(entry)
+        merged.update(detail)
+        return merged
+
+
+def _listing_entry(
+    *,
+    link: str = SOD_LISTING_LINK,
+    company: str = "Agency One",
+    title: str = "Policy Analyst",
+    place: str = "Copenhagen",
+) -> dict[str, Any]:
+    return {
+        "position_link": link,
+        "company": company,
+        "title": title,
+        "place": place,
+        "raw_text": f"{title} at {company} (listing)",
+        "source": SOD_SOURCE,
+        "detail_url": SOD_DETAIL_LINK,
+    }
+
+
+_ITDAY_IDLE = {
+    "found": 0,
+    "inserted_new": 0,
+    "skipped_existing": 0,
+    "processed": 0,
+}
+
+
+class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self._tmpdir.name, "jobs.db")
+        ensure_db(self.db_path)
+        self.inbox_path = os.path.join(self._tmpdir.name, "inbox")
+        os.makedirs(self.inbox_path, exist_ok=True)
+        self.profile_path = os.path.join(self._tmpdir.name, "profile.json")
+        with open(self.profile_path, "w", encoding="utf-8") as handle:
+            handle.write("{}")
+
+    def tearDown(self) -> None:
+        self._tmpdir.cleanup()
+
+    def _gui_context(
+        self, *, sod_enabled: bool, adr_label: str, then: str
+    ) -> GuiSyncContext:
+        return GuiSyncContext(
+            db_path=self.db_path,
+            inbox_path=self.inbox_path,
+            model_path="",
+            profile_path=self.profile_path,
+            runtime_profile=_profile_with_sod(
+                enabled=sod_enabled, adr_label=adr_label, then=then
+            ),
+            cli_verbose=False,
+            queue_dashboard_rebuild=lambda *, reason="": None,
+            reload_runtime_profile=lambda: None,
+            populate_missing_dashboard_skills=lambda *args, **kwargs: 0,
+        )
+
+    def _run_sod_sync(
+        self,
+        *,
+        adr_label: str,
+        then: str,
+        enabled: bool = True,
+        session: Any = "adr0016-preloaded-session",
+        auth: _FakeMembershipAuth | None = None,
+        board: _FakeSodBoard | None = None,
+        unattended: bool = False,
+        session_rejected: bool = False,
+    ) -> dict[str, object]:
+        sync_fn = _require_sod_sync(adr_label=adr_label, then=then)
+        board = board or _FakeSodBoard()
+        auth = auth or _FakeMembershipAuth()
+        return sync_fn(
+            self.db_path,
+            enabled=enabled,
+            session=session,
+            session_rejected=session_rejected,
+            membership_auth=auth,
+            fetch_listings=board.fetch_listings,
+            enrich_detail=board.enrich_detail,
+            unattended=unattended,
+        )
+
+    def _assert_gui_passes_enabled(
+        self,
+        *,
+        sod_enabled: bool,
+        adr_label: str,
+        then: str,
+    ) -> None:
+        sync_fn = _require_sod_sync(adr_label=adr_label, then=then)
+        context = self._gui_context(
+            sod_enabled=sod_enabled, adr_label=adr_label, then=then
+        )
+        with patch(
+            "spejder.workflows.gui_sync.sync_itday_portal",
+            return_value=dict(_ITDAY_IDLE),
+        ), patch(
+            "spejder.workflows.gui_sync.get_jobs_for_description_triage",
+            return_value=[],
+        ), patch(
+            "spejder.workflows.gui_sync.sync_state_of_denmark_portal",
+            side_effect=lambda *a, **k: {
+                **_ITDAY_IDLE,
+                "skipped_disabled": not bool(k.get("enabled", True)),
+            },
+        ) as mock_sod:
+            run_inbox_sync(context)
+        self.assertTrue(
+            mock_sod.called,
+            msg=f"{adr_label}: {then}",
+        )
+        self.assertIs(
+            mock_sod.call_args.kwargs.get("enabled"),
+            sod_enabled,
+            msg=f"{adr_label}: {then}",
+        )
+        # Keep sync_fn referenced so Dev wiring stays discoverable.
+        self.assertTrue(callable(sync_fn))
+
+    # --- S1 -----------------------------------------------------------------
+
+    def test_s1_success_checkbox_on_runs_fetch_ingest(self) -> None:
+        """ADR-0016 S1 Success: Sync runs fetch/ingest for that portal
+        (it is not skipped as disabled).
+        """
+        adr = "ADR-0016 S1 Success"
+        then = THEN_S1_SUCCESS
+        board = _FakeSodBoard(listings=[_listing_entry()])
+
+        stats = self._run_sod_sync(
+            adr_label=adr,
+            then=then,
+            enabled=True,
+            session="usable",
+            board=board,
+        )
+
+        self.assertFalse(bool(stats.get("skipped_disabled")), msg=f"{adr}: {then}")
+        self.assertGreaterEqual(len(board.fetch_calls), 1, msg=f"{adr}: {then}")
+        self.assertGreaterEqual(
+            int(stats.get("inserted_new", 0) or 0), 1, msg=f"{adr}: {then}"
+        )
+        self.assertIsNotNone(
+            _fetch_job(self.db_path, SOD_LISTING_LINK), msg=f"{adr}: {then}"
+        )
+        self._assert_gui_passes_enabled(
+            sod_enabled=True, adr_label=adr, then=then
+        )
+
+    def test_s1_failure_checkbox_off_neither_fetched_nor_ingested(self) -> None:
+        """ADR-0016 S1 Failure that matters: That portal is neither fetched
+        nor ingested.
+        """
+        adr = "ADR-0016 S1 Failure that matters"
+        then = THEN_S1_FAILURE
+        board = _FakeSodBoard(listings=[_listing_entry()])
+        before = _count_jobs(self.db_path)
+
+        stats = self._run_sod_sync(
+            adr_label=adr,
+            then=then,
+            enabled=False,
+            session="usable",
+            board=board,
+        )
+
+        self.assertTrue(bool(stats.get("skipped_disabled")), msg=f"{adr}: {then}")
+        self.assertEqual(board.fetch_calls, [], msg=f"{adr}: {then}")
+        self.assertEqual(
+            int(stats.get("inserted_new", 0) or 0), 0, msg=f"{adr}: {then}"
+        )
+        self.assertEqual(_count_jobs(self.db_path), before, msg=f"{adr}: {then}")
+        self.assertIsNone(
+            _fetch_job(self.db_path, SOD_LISTING_LINK), msg=f"{adr}: {then}"
+        )
+        self._assert_gui_passes_enabled(
+            sod_enabled=False, adr_label=adr, then=then
+        )
+
+    # --- S2 -----------------------------------------------------------------
+
+    def test_s2_success_wide_fetch_enrich_shared_ingest(self) -> None:
+        """ADR-0016 S2 Success: Fetch uses widest default filters; that
+        position is discovered from the listing; available posting/detail
+        enrichment is applied; the new row enters via the same portal →
+        ingest path as other portals.
+        """
+        adr = "ADR-0016 S2 Success"
+        then = THEN_S2_SUCCESS
+        listing = _listing_entry()
+        board = _FakeSodBoard(
+            listings=[listing],
+            detail_by_link={
+                SOD_LISTING_LINK: {
+                    "raw_text": (
+                        "Policy Analyst at Agency One — full posting detail "
+                        "ADR0016_ENRICHED"
+                    ),
+                }
+            },
+        )
+        sync_fn = _require_sod_sync(adr_label=adr, then=then)
+        portal_mod = _portal_sync()
+        if not hasattr(portal_mod, "ingest_entries_to_db"):
+            raise AssertionError(f"{adr}: {then}")
+
+        with patch.object(
+            portal_mod,
+            "ingest_entries_to_db",
+            wraps=portal_mod.ingest_entries_to_db,
+        ) as mock_ingest:
+            stats = sync_fn(
+                self.db_path,
+                enabled=True,
+                session="usable",
+                membership_auth=_FakeMembershipAuth(),
+                fetch_listings=board.fetch_listings,
+                enrich_detail=board.enrich_detail,
+                unattended=False,
+            )
+
+        self.assertGreaterEqual(len(board.fetch_calls), 1, msg=f"{adr}: {then}")
+        self.assertTrue(
+            _is_widest_default_filters(board.fetch_calls[0].get("filters")),
+            msg=f"{adr}: {then}",
+        )
+        self.assertIn(SOD_LISTING_LINK, board.enrich_calls, msg=f"{adr}: {then}")
+        self.assertGreaterEqual(
+            int(stats.get("inserted_new", 0) or 0), 1, msg=f"{adr}: {then}"
+        )
+        mock_ingest.assert_called()
+        row = _fetch_job(self.db_path, SOD_LISTING_LINK)
+        self.assertIsNotNone(row, msg=f"{adr}: {then}")
+        assert row is not None
+        self.assertEqual(row["source"], SOD_SOURCE, msg=f"{adr}: {then}")
+        self.assertIn(
+            "ADR0016_ENRICHED", row["raw_text"] or "", msg=f"{adr}: {then}"
+        )
+
+    def test_s2_empty_listing_no_new_rows(self) -> None:
+        """ADR-0016 S2 Empty: No new rows are ingested from this portal on
+        that attempt.
+        """
+        adr = "ADR-0016 S2 Empty"
+        then = THEN_S2_EMPTY
+        board = _FakeSodBoard(listings=[])
+        before = _count_jobs(self.db_path)
+
+        stats = self._run_sod_sync(
+            adr_label=adr,
+            then=then,
+            enabled=True,
+            session="usable",
+            board=board,
+        )
+
+        self.assertEqual(
+            int(stats.get("inserted_new", 0) or 0), 0, msg=f"{adr}: {then}"
+        )
+        self.assertEqual(_count_jobs(self.db_path), before, msg=f"{adr}: {then}")
+
+    def test_s2_second_try_existing_not_reinserted_shared_path(self) -> None:
+        """ADR-0016 S2 Second try: Those positions are not inserted again as
+        new rows; sync still uses the shared portal → ingest path.
+        """
+        adr = "ADR-0016 S2 Second try"
+        then = THEN_S2_SECOND
+        listing = _listing_entry()
+        upsert_job(
+            self.db_path,
+            {
+                "position_link": listing["position_link"],
+                "company": listing["company"],
+                "title": listing["title"],
+                "place": listing["place"],
+                "raw_text": listing["raw_text"],
+                "source": SOD_SOURCE,
+            },
+        )
+        before = _count_jobs(self.db_path, source=SOD_SOURCE)
+        board = _FakeSodBoard(listings=[listing])
+        portal_mod = _portal_sync()
+        sync_fn = _require_sod_sync(adr_label=adr, then=then)
+        if not hasattr(portal_mod, "ingest_entries_to_db"):
+            raise AssertionError(f"{adr}: {then}")
+
+        with patch.object(
+            portal_mod,
+            "ingest_entries_to_db",
+            wraps=portal_mod.ingest_entries_to_db,
+        ) as mock_ingest:
+            stats = sync_fn(
+                self.db_path,
+                enabled=True,
+                session="usable",
+                membership_auth=_FakeMembershipAuth(),
+                fetch_listings=board.fetch_listings,
+                enrich_detail=board.enrich_detail,
+                unattended=False,
+            )
+
+        self.assertEqual(
+            int(stats.get("inserted_new", 0) or 0), 0, msg=f"{adr}: {then}"
+        )
+        self.assertGreaterEqual(
+            int(stats.get("skipped_existing", 0) or 0), 1, msg=f"{adr}: {then}"
+        )
+        mock_ingest.assert_called()
+        self.assertEqual(
+            _count_jobs(self.db_path, source=SOD_SOURCE),
+            before,
+            msg=f"{adr}: {then}",
+        )
+
+    def test_s2_failure_detail_unavailable_still_ingests_listing(self) -> None:
+        """ADR-0016 S2 Failure that matters: That position is still discovered
+        from the listing and continues on the shared ingest path without that
+        detail enrichment.
+        """
+        adr = "ADR-0016 S2 Failure that matters"
+        then = THEN_S2_FAILURE
+        listing = _listing_entry()
+        board = _FakeSodBoard(
+            listings=[listing],
+            detail_failures={SOD_LISTING_LINK},
+        )
+        sync_fn = _require_sod_sync(adr_label=adr, then=then)
+        portal_mod = _portal_sync()
+        if not hasattr(portal_mod, "ingest_entries_to_db"):
+            raise AssertionError(f"{adr}: {then}")
+
+        with patch.object(
+            portal_mod,
+            "ingest_entries_to_db",
+            wraps=portal_mod.ingest_entries_to_db,
+        ) as mock_ingest:
+            stats = sync_fn(
+                self.db_path,
+                enabled=True,
+                session="usable",
+                membership_auth=_FakeMembershipAuth(),
+                fetch_listings=board.fetch_listings,
+                enrich_detail=board.enrich_detail,
+                unattended=False,
+            )
+
+        self.assertGreaterEqual(len(board.fetch_calls), 1, msg=f"{adr}: {then}")
+        self.assertIn(SOD_LISTING_LINK, board.enrich_calls, msg=f"{adr}: {then}")
+        mock_ingest.assert_called()
+        self.assertGreaterEqual(
+            int(stats.get("inserted_new", 0) or 0), 1, msg=f"{adr}: {then}"
+        )
+        row = _fetch_job(self.db_path, SOD_LISTING_LINK)
+        self.assertIsNotNone(row, msg=f"{adr}: {then}")
+        assert row is not None
+        self.assertNotIn(
+            "ADR0016_ENRICHED", row["raw_text"] or "", msg=f"{adr}: {then}"
+        )
+
+    # --- S3 -----------------------------------------------------------------
+
+    def test_s3_success_browser_login_persist_then_fetch(self) -> None:
+        """ADR-0016 S3 Success: Real browser login opens; after login a usable
+        session is persisted locally; fetch then proceeds with widest filters,
+        listing discovery, detail enrichment when available, and shared
+        portal → ingest.
+        """
+        adr = "ADR-0016 S3 Success"
+        then = THEN_S3_SUCCESS
+        sync_fn = _require_sod_sync(adr_label=adr, then=then)
+        portal_mod = _portal_sync()
+        if not hasattr(portal_mod, "ingest_entries_to_db"):
+            raise AssertionError(f"{adr}: {then}")
+
+        auth = _FakeMembershipAuth(
+            complete_login=True, session="sess-after-login"
+        )
+        listing = _listing_entry()
+        board = _FakeSodBoard(
+            listings=[listing],
+            detail_by_link={
+                SOD_LISTING_LINK: {
+                    "raw_text": "full posting ADR0016_ENRICHED",
+                }
+            },
+        )
+
+        with patch.object(
+            portal_mod,
+            "ingest_entries_to_db",
+            wraps=portal_mod.ingest_entries_to_db,
+        ) as mock_ingest:
+            stats = sync_fn(
+                self.db_path,
+                enabled=True,
+                session=None,
+                session_rejected=True,
+                membership_auth=auth,
+                fetch_listings=board.fetch_listings,
+                enrich_detail=board.enrich_detail,
+                unattended=False,
+            )
+
+        self.assertGreaterEqual(len(auth.open_calls), 1, msg=f"{adr}: {then}")
+        self.assertGreaterEqual(len(auth.wait_calls), 1, msg=f"{adr}: {then}")
+        self.assertEqual(
+            auth.persist_calls, ["sess-after-login"], msg=f"{adr}: {then}"
+        )
+        self.assertGreaterEqual(len(board.fetch_calls), 1, msg=f"{adr}: {then}")
+        self.assertTrue(
+            _is_widest_default_filters(board.fetch_calls[0].get("filters")),
+            msg=f"{adr}: {then}",
+        )
+        self.assertIn(SOD_LISTING_LINK, board.enrich_calls, msg=f"{adr}: {then}")
+        mock_ingest.assert_called()
+        self.assertGreaterEqual(
+            int(stats.get("inserted_new", 0) or 0), 1, msg=f"{adr}: {then}"
+        )
+        row = _fetch_job(self.db_path, SOD_LISTING_LINK)
+        self.assertIsNotNone(row, msg=f"{adr}: {then}")
+        assert row is not None
+        self.assertIn(
+            "ADR0016_ENRICHED", row["raw_text"] or "", msg=f"{adr}: {then}"
+        )
+
+        # Same Then covers unattended/background GUI when login completes,
+        # including shared portal → ingest after login.
+        auth2 = _FakeMembershipAuth(
+            complete_login=True, session="sess-unattended-ok"
+        )
+        link2 = "https://careers.state-of-denmark.com/jobs/adr0016-two"
+        board2 = _FakeSodBoard(
+            listings=[
+                _listing_entry(link=link2, title="Second Role"),
+            ],
+            detail_by_link={
+                link2: {"raw_text": "second posting ADR0016_ENRICHED"},
+            },
+        )
+        with patch.object(
+            portal_mod,
+            "ingest_entries_to_db",
+            wraps=portal_mod.ingest_entries_to_db,
+        ) as mock_ingest2:
+            stats2 = sync_fn(
+                self.db_path,
+                enabled=True,
+                session=None,
+                session_rejected=True,
+                membership_auth=auth2,
+                fetch_listings=board2.fetch_listings,
+                enrich_detail=board2.enrich_detail,
+                unattended=True,
+            )
+        self.assertGreaterEqual(len(auth2.open_calls), 1, msg=f"{adr}: {then}")
+        self.assertGreaterEqual(len(auth2.wait_calls), 1, msg=f"{adr}: {then}")
+        self.assertEqual(
+            auth2.persist_calls, ["sess-unattended-ok"], msg=f"{adr}: {then}"
+        )
+        mock_ingest2.assert_called()
+        self.assertGreaterEqual(
+            int(stats2.get("inserted_new", 0) or 0), 1, msg=f"{adr}: {then}"
+        )
+        row2 = _fetch_job(self.db_path, link2)
+        self.assertIsNotNone(row2, msg=f"{adr}: {then}")
+        assert row2 is not None
+        self.assertIn(
+            "ADR0016_ENRICHED", row2["raw_text"] or "", msg=f"{adr}: {then}"
+        )
+
+    def test_s3_failure_wait_ends_without_session_no_ingest(self) -> None:
+        """ADR-0016 S3 Failure that matters: No usable session is persisted
+        from that wait; this portal does not ingest new rows on that attempt.
+        """
+        adr = "ADR-0016 S3 Failure that matters"
+        then = THEN_S3_FAILURE
+        auth = _FakeMembershipAuth(complete_login=False)
+        board = _FakeSodBoard(listings=[_listing_entry()])
+        before = _count_jobs(self.db_path)
+
+        stats = self._run_sod_sync(
+            adr_label=adr,
+            then=then,
+            enabled=True,
+            session=None,
+            session_rejected=True,
+            auth=auth,
+            board=board,
+        )
+
+        self.assertGreaterEqual(len(auth.open_calls), 1, msg=f"{adr}: {then}")
+        self.assertGreaterEqual(len(auth.wait_calls), 1, msg=f"{adr}: {then}")
+        self.assertEqual(auth.persist_calls, [], msg=f"{adr}: {then}")
+        self.assertEqual(board.fetch_calls, [], msg=f"{adr}: {then}")
+        self.assertEqual(
+            int(stats.get("inserted_new", 0) or 0), 0, msg=f"{adr}: {then}"
+        )
+        self.assertEqual(_count_jobs(self.db_path), before, msg=f"{adr}: {then}")
+
+    def test_s3_failure_unattended_opens_browser_and_waits(self) -> None:
+        """ADR-0016 S3 Failure (unattended): Spejder opens real browser login
+        and waits; it does not skip this portal or finish that portal step as
+        a quiet no-login failure.
+        """
+        adr = "ADR-0016 S3 Failure (unattended)"
+        then = THEN_S3_UNATTENDED
+        auth = _FakeMembershipAuth(complete_login=False)
+        board = _FakeSodBoard(listings=[_listing_entry()])
+
+        stats = self._run_sod_sync(
+            adr_label=adr,
+            then=then,
+            enabled=True,
+            session=None,
+            session_rejected=True,
+            auth=auth,
+            board=board,
+            unattended=True,
+        )
+
+        self.assertGreaterEqual(len(auth.open_calls), 1, msg=f"{adr}: {then}")
+        self.assertGreaterEqual(len(auth.wait_calls), 1, msg=f"{adr}: {then}")
+        self.assertFalse(
+            bool(stats.get("skipped_disabled")), msg=f"{adr}: {then}"
+        )
+        self.assertFalse(
+            bool(stats.get("quiet_no_login_failure")), msg=f"{adr}: {then}"
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
