@@ -17,7 +17,6 @@ import tempfile
 import unittest
 from typing import Any, Callable, Optional
 from unittest.mock import patch
-
 from spejder.config import AppConfig
 from spejder.db import ensure_db, upsert_job
 from spejder.db.connection import _connect
@@ -27,6 +26,16 @@ from spejder.workflows.gui_sync import GuiSyncContext, run_inbox_sync
 SOD_SOURCE = "State of Denmark"
 SOD_LISTING_LINK = "https://careers.state-of-denmark.com/jobs/adr0016-one"
 SOD_DETAIL_LINK = "https://careers.state-of-denmark.com/jobs/adr0016-one/detail"
+
+# Operator-confirmed careers URLs (ADR-0016 S3 Success — exact strings).
+SOD_OPERATOR_LOGIN_OPEN_URL = (
+    "https://careers.state-of-denmark.com/_hcms/mem/login?redirect_url=/job-search"
+)
+SOD_OPERATOR_JOB_SEARCH_URL = "https://careers.state-of-denmark.com/job-search"
+SOD_OPERATOR_WIDEST_FETCH_URL = (
+    "https://careers.state-of-denmark.com/job-search"
+    "?search=&sector=all&jobtype=&region=&jobtitles=all"
+)
 
 # Widest board defaults (careers.state-of-denmark.com job-search query semantics).
 WIDEST_DEFAULT_FILTERS = {
@@ -601,6 +610,73 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
         if not hasattr(portal_mod, "ingest_entries_to_db"):
             raise AssertionError(f"{adr}: {then}")
 
+        # Operator-confirmed URL pins (split — do not conflate):
+        # (1) login open exact; (3) widest listing fetch exact; (2)/(3)
+        # post-login land only (wall cleared) — separate from fetch.
+        from spejder.parsers.state_of_denmark_portal import (
+            SOD_LOGIN_URL,
+            StateOfDenmarkMembershipAuth,
+            runtime_membership_auth,
+            _search_url,
+            _url_is_membership_login,
+        )
+
+        default_auth = StateOfDenmarkMembershipAuth()
+        runtime_auth = runtime_membership_auth()
+        for label, login_url in (
+            ("SOD_LOGIN_URL", SOD_LOGIN_URL),
+            (
+                "StateOfDenmarkMembershipAuth().login_url",
+                default_auth.login_url,
+            ),
+            (
+                "runtime_membership_auth().login_url",
+                runtime_auth.login_url,
+            ),
+        ):
+            self.assertEqual(
+                str(login_url),
+                SOD_OPERATOR_LOGIN_OPEN_URL,
+                msg=(
+                    f"{adr}: {then} — login open must be exactly "
+                    f"{SOD_OPERATOR_LOGIN_OPEN_URL!r} "
+                    f"({label}={login_url!r})"
+                ),
+            )
+
+        # Widest listing fetch URL Spejder uses: exact (3) only — not bare (2).
+        widest_fetch_url = _search_url(None)
+        self.assertEqual(
+            widest_fetch_url,
+            SOD_OPERATOR_WIDEST_FETCH_URL,
+            msg=(
+                f"{adr}: {then} — widest listing fetch URL must be exactly "
+                f"{SOD_OPERATOR_WIDEST_FETCH_URL!r} "
+                f"(got {widest_fetch_url!r})"
+            ),
+        )
+
+        # Post-login land (membership wall cleared): (2) or (3) succeed;
+        # gate (1) remains the wall. Not a fetch-URL assert.
+        self.assertTrue(
+            _url_is_membership_login(SOD_OPERATOR_LOGIN_OPEN_URL),
+            msg=(
+                f"{adr}: {then} — membership gate "
+                f"{SOD_OPERATOR_LOGIN_OPEN_URL!r} remains the login wall"
+            ),
+        )
+        for land_url in (
+            SOD_OPERATOR_JOB_SEARCH_URL,
+            SOD_OPERATOR_WIDEST_FETCH_URL,
+        ):
+            self.assertFalse(
+                _url_is_membership_login(land_url),
+                msg=(
+                    f"{adr}: {then} — post-login land on {land_url!r} must "
+                    f"clear the membership wall (not still on login)"
+                ),
+            )
+
         auth = _FakeMembershipAuth(
             complete_login=True, session="sess-after-login"
         )
@@ -733,28 +809,133 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
         """
         adr = "ADR-0016 S3 Failure (unattended)"
         then = THEN_S3_UNATTENDED
-        auth = _FakeMembershipAuth(complete_login=False)
+        sync_fn = _require_sod_sync(adr_label=adr, then=then)
         board = _FakeSodBoard(listings=[_listing_entry()])
 
-        stats = self._run_sod_sync(
-            adr_label=adr,
-            then=then,
-            enabled=True,
-            session=None,
-            session_rejected=True,
-            auth=auth,
-            board=board,
-            unattended=True,
+        from spejder.parsers.state_of_denmark_portal import (
+            StateOfDenmarkMembershipAuth,
+            _ENV_LOGIN_WAIT,
+            runtime_membership_auth,
         )
 
-        self.assertGreaterEqual(len(auth.open_calls), 1, msg=f"{adr}: {then}")
-        self.assertGreaterEqual(len(auth.wait_calls), 1, msg=f"{adr}: {then}")
-        self.assertFalse(
-            bool(stats.get("skipped_disabled")), msg=f"{adr}: {then}"
-        )
-        self.assertFalse(
-            bool(stats.get("quiet_no_login_failure")), msg=f"{adr}: {then}"
-        )
+        # GUI sync / process_inbox pass runtime_membership_auth(). Operator
+        # login wait must stay > 0 so open_browser_login attempts a real
+        # controlled browser — not the zero-wait early return that finishes
+        # as an immediate no-session without opening a tab.
+        saved_env = os.environ.pop(_ENV_LOGIN_WAIT, None)
+        browser_open_attempted = {"called": False}
+        captured: dict[str, Any] = {}
+
+        def _fake_open_playwright(self: Any) -> bool:
+            browser_open_attempted["called"] = True
+            return True
+
+        def _drive_gui_sod(*_a: Any, **kwargs: Any) -> dict[str, object]:
+            auth = kwargs.get("membership_auth")
+            captured["membership_auth"] = auth
+            captured["unattended"] = kwargs.get("unattended")
+            if not bool(kwargs.get("enabled", True)):
+                return {**_ITDAY_IDLE, "skipped_disabled": True}
+            # Hermetic listing/detail; real membership_auth from GUI factory.
+            stats = sync_fn(
+                self.db_path,
+                enabled=True,
+                session=None,
+                session_rejected=True,
+                membership_auth=auth,
+                fetch_listings=board.fetch_listings,
+                enrich_detail=board.enrich_detail,
+                unattended=bool(kwargs.get("unattended", False)),
+            )
+            captured["stats"] = stats
+            return stats
+
+        try:
+            context = self._gui_context(
+                sod_enabled=True, adr_label=adr, then=then
+            )
+            with patch.object(
+                StateOfDenmarkMembershipAuth,
+                "_open_playwright",
+                _fake_open_playwright,
+            ), patch.object(
+                StateOfDenmarkMembershipAuth,
+                "wait_for_usable_session",
+                return_value=None,
+            ) as mock_wait, patch(
+                "spejder.workflows.gui_sync.sync_itday_portal",
+                return_value=dict(_ITDAY_IDLE),
+            ), patch(
+                "spejder.workflows.gui_sync.get_jobs_for_description_triage",
+                return_value=[],
+            ), patch(
+                "spejder.workflows.gui_sync.sync_state_of_denmark_portal",
+                side_effect=_drive_gui_sod,
+            ):
+                run_inbox_sync(context)
+
+            auth = captured.get("membership_auth")
+            self.assertIsNotNone(
+                auth,
+                msg=f"{adr}: {then} — GUI sync must pass membership_auth",
+            )
+            self.assertIs(
+                captured.get("unattended"),
+                True,
+                msg=f"{adr}: {then}",
+            )
+            # Same factory GUI uses (and process_inbox): wait must be positive
+            # so open does not take the zero-wait early return (operator symptom).
+            factory_auth = runtime_membership_auth()
+            self.assertGreater(
+                float(getattr(auth, "wait_seconds", 0) or 0),
+                0.0,
+                msg=(
+                    f"{adr}: {then} — GUI/runtime membership auth wait must "
+                    f"be > 0 so a real browser login opens (got "
+                    f"{getattr(auth, 'wait_seconds', None)!r})"
+                ),
+            )
+            self.assertGreater(
+                float(factory_auth.wait_seconds),
+                0.0,
+                msg=(
+                    f"{adr}: {then} — runtime_membership_auth() wait must "
+                    f"be > 0 (got {factory_auth.wait_seconds!r})"
+                ),
+            )
+            self.assertTrue(
+                browser_open_attempted["called"],
+                msg=(
+                    f"{adr}: {then} — real browser open must be attempted "
+                    "(not the zero-wait early return / immediate no-session)"
+                ),
+            )
+            # Then “and waits”: wait must actually run (sibling S3 rows assert
+            # wait calls; config alone is not enough).
+            self.assertGreaterEqual(
+                mock_wait.call_count,
+                1,
+                msg=(
+                    f"{adr}: {then} — wait_for_usable_session must run "
+                    "(opens real browser login and waits)"
+                ),
+            )
+            stats = captured.get("stats") or {}
+            self.assertFalse(
+                bool(stats.get("skipped_disabled")), msg=f"{adr}: {then}"
+            )
+            self.assertFalse(
+                bool(stats.get("quiet_no_login_failure")),
+                msg=f"{adr}: {then}",
+            )
+            self.assertFalse(
+                bool(board.fetch_calls),
+                msg=f"{adr}: {then}",
+            )
+        finally:
+            if saved_env is not None:
+                os.environ[_ENV_LOGIN_WAIT] = saved_env
 
 
 if __name__ == "__main__":

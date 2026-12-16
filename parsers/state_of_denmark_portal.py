@@ -16,7 +16,6 @@ import shutil
 import socket
 import struct
 import subprocess
-import sys
 import tempfile
 import time
 import urllib.error
@@ -32,8 +31,11 @@ from spejder.core import resolve_user_path
 
 SOD_PORTAL_SOURCE = "State of Denmark"
 SOD_PORTAL_BASE = "https://careers.state-of-denmark.com"
-SOD_JOBS_SEARCH_PATH = "/jobs/search"
-SOD_LOGIN_URL = f"{SOD_PORTAL_BASE}/login"
+# Operator-confirmed job-search path (product default listing fetch).
+SOD_JOBS_SEARCH_PATH = "/job-search"
+SOD_MEMBERSHIP_LOGIN_PATH = "/_hcms/mem/login"
+# Login redirect_url is the bare path — not an absolute widest-fetch URL.
+SOD_LOGIN_REDIRECT_PATH = "/job-search"
 SOD_SESSION_FILENAME = "state_of_denmark_session.json"
 # Plan default: operator login wait bound (15 minutes).
 SOD_LOGIN_WAIT_SECONDS = 15 * 60
@@ -177,6 +179,30 @@ def _search_url(filters: dict[str, Any] | None) -> str:
         "jobtitles": str(raw.get("jobtitles", "all") or "all"),
     }
     return f"{SOD_PORTAL_BASE}{SOD_JOBS_SEARCH_PATH}?{urlencode(params)}"
+
+
+def _membership_login_url() -> str:
+    """HubSpot membership gate with redirect_url=/job-search (operator exact)."""
+    # Do not urlencode the path — operator pin is literal redirect_url=/job-search.
+    # Do not build redirect from old /jobs/search or absolute widest fetch URL.
+    return (
+        f"{SOD_PORTAL_BASE}{SOD_MEMBERSHIP_LOGIN_PATH}"
+        f"?redirect_url={SOD_LOGIN_REDIRECT_PATH}"
+    )
+
+
+# Default login open: HubSpot /_hcms/mem/login?redirect_url=/job-search.
+SOD_LOGIN_URL = _membership_login_url()
+
+
+def _url_is_membership_login(url: str) -> bool:
+    """True while the browser is still on the HubSpot membership login gate.
+
+    Wall is ``/_hcms/mem/login`` — not a bare ``"/login" not in url`` check
+    (that false-stuck on the membership path). Cleared when the operator
+    lands on job-search (bare or with widest filters).
+    """
+    return SOD_MEMBERSHIP_LOGIN_PATH in (url or "").lower()
 
 
 def _parse_listing_cards(html_text: str) -> list[dict]:
@@ -495,8 +521,8 @@ class StateOfDenmarkMembershipAuth:
             "State of Denmark: opening controlled browser login "
             f"(wait up to {int(self.wait_seconds)}s; Spejder harvests cookies)"
         )
-        # unittest / zero-wait callers still invoke open+wait (never quiet skip)
-        # but must not launch a real browser or raise for missing Chrome.
+        # Zero wait: open+wait still run (never quiet skip) but do not launch
+        # a browser or raise for missing Chrome.
         if self.wait_seconds <= 0:
             return
         if self._open_playwright():
@@ -532,6 +558,33 @@ class StateOfDenmarkMembershipAuth:
             ]
         )
         return _session_from_cookie_map(board or mapped)
+
+    def _chrome_cdp_page_url(self) -> str:
+        """Best-effort current page URL from Chrome DevTools ``/json/list``."""
+        if self._chrome_port is None:
+            return ""
+        try:
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{self._chrome_port}/json/list", timeout=2
+            ) as resp:
+                pages = json.loads(resp.read().decode("utf-8"))
+            if not isinstance(pages, list):
+                return ""
+            board_host = (urlparse(SOD_PORTAL_BASE).hostname or "").lower()
+            fallback = ""
+            for page in pages:
+                if not isinstance(page, dict):
+                    continue
+                url = str(page.get("url") or "")
+                if not url.startswith("http"):
+                    continue
+                if not fallback:
+                    fallback = url
+                if board_host and board_host in url.lower():
+                    return url
+            return fallback
+        except Exception:
+            return ""
 
     def _harvest_chrome_cdp(self) -> dict[str, Any] | None:
         if self._chrome_port is None:
@@ -569,12 +622,19 @@ class StateOfDenmarkMembershipAuth:
                     url = str(self._pw_page.url if self._pw_page is not None else "")
                 except Exception:
                     url = ""
-                # Usable once cookies exist and the page has left the login URL.
-                if _session_is_usable(session) and "/login" not in url.lower():
+                # Usable once cookies exist and the page has left the
+                # HubSpot membership gate (/_hcms/mem/login) — Playwright path.
+                if _session_is_usable(session) and not _url_is_membership_login(
+                    url
+                ):
                     return session
             elif self._chrome_port is not None:
                 session = self._harvest_chrome_cdp()
-                if _session_is_usable(session):
+                url = self._chrome_cdp_page_url()
+                # Same leave-gate on Chrome CDP (/json/list page URL).
+                if _session_is_usable(session) and not _url_is_membership_login(
+                    url
+                ):
                     return session
             if self.poll_interval_sec > 0:
                 time.sleep(self.poll_interval_sec)
@@ -647,22 +707,17 @@ def default_membership_auth() -> StateOfDenmarkMembershipAuth:
 
 
 def runtime_membership_auth() -> StateOfDenmarkMembershipAuth:
-    """Production auth with unittest-safe wait sniffing for GUI/CLI callers.
+    """Production auth factory for GUI/CLI callers.
 
-    Under ``unittest``, default wait to 0 so callers that do not mock this portal
-    do not block for the full login bound. Override with
-    ``SPEJDER_SOD_LOGIN_WAIT_SECONDS`` when a longer wait is needed in tests.
-    Production (no unittest) uses ``SOD_LOGIN_WAIT_SECONDS`` (15 minutes) unless
-    the same env var is set.
+    Uses ``SOD_LOGIN_WAIT_SECONDS`` (15 minutes) by default. Override with
+    ``SPEJDER_SOD_LOGIN_WAIT_SECONDS`` (including intentional ``0``). When wait
+    is positive, poll stays positive; when wait is ``0``, poll is ``0``.
     """
     wait = float(SOD_LOGIN_WAIT_SECONDS)
-    poll = _POLL_INTERVAL_SEC
     env_raw = os.environ.get(_ENV_LOGIN_WAIT, "").strip()
-    if "unittest" in sys.modules:
-        wait = float(env_raw or 0)
-        poll = 0.0 if wait <= 0 else _POLL_INTERVAL_SEC
-    elif env_raw:
+    if env_raw:
         wait = float(env_raw)
+    poll = 0.0 if wait <= 0 else _POLL_INTERVAL_SEC
     return StateOfDenmarkMembershipAuth(
         wait_seconds=wait,
         poll_interval_sec=poll,
