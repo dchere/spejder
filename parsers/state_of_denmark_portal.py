@@ -9,6 +9,7 @@ browser, waits for membership login, harvests cookies, then persists them.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -16,7 +17,6 @@ import shutil
 import socket
 import struct
 import subprocess
-import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -37,6 +37,8 @@ SOD_MEMBERSHIP_LOGIN_PATH = "/_hcms/mem/login"
 # Login redirect_url is the bare path — not an absolute widest-fetch URL.
 SOD_LOGIN_REDIRECT_PATH = "/job-search"
 SOD_SESSION_FILENAME = "state_of_denmark_session.json"
+# Durable Chromium user-data for membership login (workspace-resolved; not temp).
+SOD_BROWSER_PROFILE_DIRNAME = "state_of_denmark_browser_profile"
 # Plan default: operator login wait bound (15 minutes).
 SOD_LOGIN_WAIT_SECONDS = 15 * 60
 _DEFAULT_USER_AGENT = (
@@ -52,6 +54,11 @@ _LOGIN_MARKERS = (
     "member login",
 )
 _ENV_LOGIN_WAIT = "SPEJDER_SOD_LOGIN_WAIT_SECONDS"
+
+
+def browser_profile_dir() -> str:
+    """Workspace-resolved durable Chromium profile for membership login."""
+    return resolve_user_path(SOD_BROWSER_PROFILE_DIRNAME)
 
 
 class MembershipSessionRejected(RuntimeError):
@@ -99,9 +106,7 @@ def _session_is_usable(session: Any) -> bool:
         if isinstance(cookies, list) and cookies:
             return True
         token = session.get("token") or session.get("session")
-        if isinstance(token, str) and token.strip():
-            return True
-        return False
+        return bool(isinstance(token, str) and token.strip())
     return False
 
 
@@ -369,10 +374,8 @@ def _cdp_call(ws_url: str, method: str, params: dict | None = None) -> Any:
                 break
         raise OSError(f"no CDP result for {method}")
     finally:
-        try:
+        with contextlib.suppress(OSError):
             sock.close()
-        except OSError:
-            pass
 
 
 # HubSpot membership login may set cookies on board host and auth hosts.
@@ -407,7 +410,13 @@ def _session_from_cookie_map(cookies: dict[str, str]) -> dict[str, Any] | None:
 
 
 class StateOfDenmarkMembershipAuth:
-    """Controlled browser login, cookie harvest, persist locally."""
+    """Controlled browser login, cookie harvest, persist locally.
+
+    Product open always uses a durable non-anonymous Chromium profile
+    (workspace ``state_of_denmark_browser_profile``), not a throwaway temp dir.
+    ``persistent_profile`` / ``anonymous`` are markers for defaults and hermetic
+    asserts; they do not switch open onto an anonymous throwaway profile.
+    """
 
     def __init__(
         self,
@@ -416,11 +425,21 @@ class StateOfDenmarkMembershipAuth:
         wait_seconds: float = SOD_LOGIN_WAIT_SECONDS,
         session_path: str | None = None,
         poll_interval_sec: float = _POLL_INTERVAL_SEC,
+        user_data_dir: str | None = None,
+        persistent_profile: bool = True,
+        anonymous: bool = False,
     ) -> None:
         self.login_url = login_url
         self.wait_seconds = float(wait_seconds)
         self._session_path = session_path
         self.poll_interval_sec = float(poll_interval_sec)
+        # Markers for product defaults / hermetic asserts (ADR-0016 S3). Open
+        # always uses the durable profile dir below — not a throwaway path.
+        self.persistent_profile = bool(persistent_profile)
+        self.anonymous = bool(anonymous)
+        profile_dir = str(user_data_dir or browser_profile_dir()).strip()
+        self.user_data_dir = profile_dir
+        self.browser_profile_dir = profile_dir
         self._chrome_proc: subprocess.Popen[bytes] | None = None
         self._chrome_port: int | None = None
         self._chrome_user_data: str | None = None
@@ -432,34 +451,52 @@ class StateOfDenmarkMembershipAuth:
     def _path(self) -> str:
         return self._session_path or session_file_path()
 
+    def _apply_open_profile_kwargs(self, kwargs: dict[str, Any]) -> None:
+        """Honor open_browser_login profile kwargs without losing durable defaults."""
+        if "persistent_profile" in kwargs:
+            self.persistent_profile = bool(kwargs["persistent_profile"])
+        if "anonymous" in kwargs:
+            self.anonymous = bool(kwargs["anonymous"])
+        for attr in (
+            "user_data_dir",
+            "browser_profile_dir",
+            "persistent_user_data_dir",
+            "profile_dir",
+            "persistent_profile_dir",
+        ):
+            raw = kwargs.get(attr)
+            if raw is None or not str(raw).strip():
+                continue
+            profile_dir = str(raw).strip()
+            self.user_data_dir = profile_dir
+            self.browser_profile_dir = profile_dir
+            break
+
     def _stop_browser(self) -> None:
-        if self._pw_browser is not None:
-            try:
-                self._pw_browser.close()
-            except Exception:
-                pass
-            self._pw_browser = None
+        # Persistent context: close context (no separate browser handle).
+        if self._pw_context is not None:
+            with contextlib.suppress(Exception):
+                self._pw_context.close()
             self._pw_context = None
             self._pw_page = None
-            if self._playwright is not None:
-                try:
-                    self._playwright.stop()
-                except Exception:
-                    pass
-                self._playwright = None
+        if self._pw_browser is not None:
+            with contextlib.suppress(Exception):
+                self._pw_browser.close()
+            self._pw_browser = None
+        if self._playwright is not None:
+            with contextlib.suppress(Exception):
+                self._playwright.stop()
+            self._playwright = None
         if self._chrome_proc is not None:
             try:
                 self._chrome_proc.terminate()
                 self._chrome_proc.wait(timeout=5)
             except Exception:
-                try:
+                with contextlib.suppress(Exception):
                     self._chrome_proc.kill()
-                except Exception:
-                    pass
             self._chrome_proc = None
-        if self._chrome_user_data and os.path.isdir(self._chrome_user_data):
-            shutil.rmtree(self._chrome_user_data, ignore_errors=True)
-            self._chrome_user_data = None
+        # Never rmtree the durable profile — login must stick across waits.
+        self._chrome_user_data = None
         self._chrome_port = None
 
     def _open_playwright(self) -> bool:
@@ -467,10 +504,17 @@ class StateOfDenmarkMembershipAuth:
             from playwright.sync_api import sync_playwright
         except ImportError:
             return False
+        profile_dir = self.user_data_dir
+        os.makedirs(profile_dir, exist_ok=True)
         self._playwright = sync_playwright().start()
-        self._pw_browser = self._playwright.chromium.launch(headless=False)
-        self._pw_context = self._pw_browser.new_context()
-        self._pw_page = self._pw_context.new_page()
+        # Always durable product path (not launch + new_context anonymous).
+        self._pw_context = self._playwright.chromium.launch_persistent_context(
+            profile_dir,
+            headless=False,
+        )
+        self._pw_browser = None
+        pages = list(self._pw_context.pages or [])
+        self._pw_page = pages[0] if pages else self._pw_context.new_page()
         self._pw_page.goto(self.login_url, wait_until="domcontentloaded")
         return True
 
@@ -479,7 +523,8 @@ class StateOfDenmarkMembershipAuth:
         if not candidates:
             return False
         port = _free_port()
-        user_data = tempfile.mkdtemp(prefix="spejder-sod-chrome-")
+        user_data = self.user_data_dir
+        os.makedirs(user_data, exist_ok=True)
         cmd = [
             candidates[0],
             f"--remote-debugging-port={port}",
@@ -495,7 +540,6 @@ class StateOfDenmarkMembershipAuth:
                 stderr=subprocess.DEVNULL,
             )
         except OSError:
-            shutil.rmtree(user_data, ignore_errors=True)
             return False
         self._chrome_proc = proc
         self._chrome_port = port
@@ -515,7 +559,7 @@ class StateOfDenmarkMembershipAuth:
         return False
 
     def open_browser_login(self, **kwargs: Any) -> None:
-        del kwargs
+        self._apply_open_profile_kwargs(kwargs)
         self._stop_browser()
         print(
             "State of Denmark: opening controlled browser login "
@@ -534,13 +578,23 @@ class StateOfDenmarkMembershipAuth:
             "(`pip install playwright && playwright install chromium`) or Chrome/Chromium"
         )
 
+    @staticmethod
+    def _harvest_permission_failure(cause: BaseException | None = None) -> RuntimeError:
+        """Raise-ready error when the browser looks logged in but harvest is blocked."""
+        # Same product language as hermetic S3/S4 harvest/permission failure.
+        err = RuntimeError(
+            "State of Denmark: harvest/permission failure "
+            "(browser looks logged in; OS blocked session harvest)"
+        )
+        if cause is not None:
+            err.__cause__ = cause
+        return err
+
     def _harvest_playwright(self) -> dict[str, Any] | None:
+        """Read Playwright cookies. Propagates OS/API failures (do not swallow)."""
         if self._pw_context is None:
             return None
-        try:
-            cookies = self._pw_context.cookies()
-        except Exception:
-            return None
+        cookies = self._pw_context.cookies()
         mapped = {
             str(c.get("name") or ""): str(c.get("value") or "")
             for c in cookies
@@ -587,54 +641,66 @@ class StateOfDenmarkMembershipAuth:
             return ""
 
     def _harvest_chrome_cdp(self) -> dict[str, Any] | None:
+        """Read Chrome cookies via CDP. Propagates DevTools/OS failures."""
         if self._chrome_port is None:
             return None
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{self._chrome_port}/json/version", timeout=2
+        ) as resp:
+            version = json.loads(resp.read().decode("utf-8"))
+        ws_url = str(version.get("webSocketDebuggerUrl") or "")
+        if not ws_url:
+            raise OSError("Chrome DevTools websocket URL missing (harvest unreachable)")
+        result = _cdp_call(ws_url, "Network.getAllCookies")
+        cookies = list((result or {}).get("cookies") or [])
+        board = _cookies_for_board(cookies)
+        if board:
+            return _session_from_cookie_map(board)
+        # Fall back to all named cookies if domain filter matched none.
+        mapped = {
+            str(c.get("name") or ""): str(c.get("value") or "")
+            for c in cookies
+            if c.get("name")
+        }
+        return _session_from_cookie_map(mapped)
+
+    def _playwright_page_url(self) -> str:
         try:
-            with urllib.request.urlopen(
-                f"http://127.0.0.1:{self._chrome_port}/json/version", timeout=2
-            ) as resp:
-                version = json.loads(resp.read().decode("utf-8"))
-            ws_url = str(version.get("webSocketDebuggerUrl") or "")
-            if not ws_url:
-                return None
-            result = _cdp_call(ws_url, "Network.getAllCookies")
-            cookies = list((result or {}).get("cookies") or [])
-            board = _cookies_for_board(cookies)
-            if board:
-                return _session_from_cookie_map(board)
-            # Fall back to all named cookies if domain filter matched none.
-            mapped = {
-                str(c.get("name") or ""): str(c.get("value") or "")
-                for c in cookies
-                if c.get("name")
-            }
-            return _session_from_cookie_map(mapped)
+            return str(self._pw_page.url if self._pw_page is not None else "")
         except Exception:
-            return None
+            return ""
 
     def wait_for_usable_session(self, **kwargs: Any) -> Any:
+        """Poll until usable session, wait ends, or harvest/permission failure.
+
+        When the page has left the membership login wall but cookie harvest is
+        unreachable or denied (OS/CDP/Playwright), raise immediately — do not
+        look like a healthy wait until the ceiling.
+        """
         del kwargs
         deadline = time.monotonic() + max(0.0, self.wait_seconds)
         while time.monotonic() <= deadline:
             if self._pw_context is not None:
-                session = self._harvest_playwright()
+                url = self._playwright_page_url()
+                left_wall = bool(url) and not _url_is_membership_login(url)
                 try:
-                    url = str(self._pw_page.url if self._pw_page is not None else "")
-                except Exception:
-                    url = ""
-                # Usable once cookies exist and the page has left the
-                # HubSpot membership gate (/_hcms/mem/login) — Playwright path.
-                if _session_is_usable(session) and not _url_is_membership_login(
-                    url
-                ):
+                    session = self._harvest_playwright()
+                except Exception as exc:
+                    if left_wall:
+                        raise self._harvest_permission_failure(exc) from exc
+                    session = None
+                if _session_is_usable(session) and left_wall:
                     return session
             elif self._chrome_port is not None:
-                session = self._harvest_chrome_cdp()
                 url = self._chrome_cdp_page_url()
-                # Same leave-gate on Chrome CDP (/json/list page URL).
-                if _session_is_usable(session) and not _url_is_membership_login(
-                    url
-                ):
+                left_wall = bool(url) and not _url_is_membership_login(url)
+                try:
+                    session = self._harvest_chrome_cdp()
+                except Exception as exc:
+                    if left_wall:
+                        raise self._harvest_permission_failure(exc) from exc
+                    session = None
+                if _session_is_usable(session) and left_wall:
                     return session
             if self.poll_interval_sec > 0:
                 time.sleep(self.poll_interval_sec)
@@ -652,17 +718,13 @@ class StateOfDenmarkMembershipAuth:
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, indent=2, sort_keys=True)
             handle.write("\n")
-        try:
+        with contextlib.suppress(OSError):
             os.chmod(path, 0o600)
-        except OSError:
-            pass
         self._stop_browser()
 
     def __del__(self) -> None:
-        try:
+        with contextlib.suppress(Exception):
             self._stop_browser()
-        except Exception:
-            pass
 
 
 def fetch_listings(

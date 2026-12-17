@@ -11,6 +11,7 @@ from spejder.jobs.ingestion import ingest_entries_to_db
 from spejder.parsers.itday_portal import fetch_itday_portal_entries
 from spejder.parsers.state_of_denmark_portal import (
     MembershipSessionRejected,
+    browser_profile_dir,
     clear_persisted_session,
     default_membership_auth,
     load_persisted_session,
@@ -76,16 +77,93 @@ def sync_itday_portal(
     return stats
 
 
+def _sod_browser_open_kwargs(membership_auth: Any) -> dict[str, Any]:
+    """Persistent non-anonymous durable profile kwargs for ``open_browser_login``.
+
+    Prefer the auth object's configured dirs/markers; fall back to the workspace
+    browser profile so hermetic fakes still record a durable open path.
+    """
+    profile_dir = None
+    for attr in (
+        "user_data_dir",
+        "browser_profile_dir",
+        "persistent_user_data_dir",
+        "profile_dir",
+        "persistent_profile_dir",
+    ):
+        raw = getattr(membership_auth, attr, None)
+        if raw is None or not str(raw).strip():
+            continue
+        profile_dir = str(raw).strip()
+        break
+    if profile_dir is None:
+        profile_dir = browser_profile_dir()
+    persistent = True
+    if hasattr(membership_auth, "persistent_profile"):
+        persistent = bool(membership_auth.persistent_profile)
+    elif hasattr(membership_auth, "use_persistent_profile"):
+        persistent = bool(membership_auth.use_persistent_profile)
+    anonymous = bool(getattr(membership_auth, "anonymous", False))
+    return {
+        "persistent_profile": persistent,
+        "anonymous": anonymous,
+        "user_data_dir": profile_dir,
+        "browser_profile_dir": profile_dir,
+    }
+
+
+def _sod_emit_status(
+    message: str,
+    *,
+    on_status_message: Callable[[str], None] | None = None,
+    on_status: Callable[[str], None] | None = None,
+) -> None:
+    """Push a report/dashboard status line for this portal login/fetch."""
+    if on_status_message is not None:
+        on_status_message(message)
+    if on_status is not None:
+        on_status(message)
+
+
+# ADR-0016 S4 report/dashboard login sub-stages (exact product language).
+_SOD_LOGIN_STAGE_OPENING = "opening login"
+_SOD_LOGIN_STAGE_WAITING = "waiting for login"
+_SOD_LOGIN_STAGE_HARVESTING = "harvesting session"
+
+
 def _sod_login(
     membership_auth: Any,
     *,
     unattended: bool,
+    on_status_message: Callable[[str], None] | None = None,
+    on_status: Callable[[str], None] | None = None,
 ) -> Any:
-    """Open → wait → persist. Propagates ``RuntimeError`` from open/wait/persist."""
-    membership_auth.open_browser_login(unattended=unattended)
+    """Open → wait → persist. Propagates ``RuntimeError`` from open/wait/persist.
+
+    Emits login sub-stages (opening / waiting / harvesting) for the report —
+    never a single static opening line for the whole wait, and never a fetch
+    sub-stage before a usable session exists.
+    """
+    _sod_emit_status(
+        _SOD_LOGIN_STAGE_OPENING,
+        on_status_message=on_status_message,
+        on_status=on_status,
+    )
+    open_kwargs = _sod_browser_open_kwargs(membership_auth)
+    membership_auth.open_browser_login(unattended=unattended, **open_kwargs)
+    _sod_emit_status(
+        _SOD_LOGIN_STAGE_WAITING,
+        on_status_message=on_status_message,
+        on_status=on_status,
+    )
     usable_session = membership_auth.wait_for_usable_session(unattended=unattended)
     if usable_session is None:
         return None
+    _sod_emit_status(
+        _SOD_LOGIN_STAGE_HARVESTING,
+        on_status_message=on_status_message,
+        on_status=on_status,
+    )
     membership_auth.persist_session(usable_session)
     return usable_session
 
@@ -94,12 +172,30 @@ def _sod_login_contained(
     membership_auth: Any,
     *,
     unattended: bool,
+    on_status_message: Callable[[str], None] | None = None,
+    on_status: Callable[[str], None] | None = None,
 ) -> tuple[Any, str | None]:
     """Like ``_sod_login`` but maps ``RuntimeError`` to ``(None, error)``."""
     try:
-        return _sod_login(membership_auth, unattended=unattended), None
+        return (
+            _sod_login(
+                membership_auth,
+                unattended=unattended,
+                on_status_message=on_status_message,
+                on_status=on_status,
+            ),
+            None,
+        )
     except RuntimeError as exc:
-        return None, str(exc)
+        # Harvest/permission (and other login) failures must be visible on the
+        # report/dashboard — distinct from any in-progress login wait status.
+        error_text = str(exc)
+        _sod_emit_status(
+            error_text,
+            on_status_message=on_status_message,
+            on_status=on_status,
+        )
+        return None, error_text
 
 
 def sync_state_of_denmark_portal(
@@ -113,20 +209,25 @@ def sync_state_of_denmark_portal(
     enrich_detail: Callable[..., dict] | None = None,
     unattended: bool = False,
     entry_transform: Callable[[dict], dict] | None = None,
+    on_status_message: Callable[[str], None] | None = None,
+    on_status: Callable[[str], None] | None = None,
 ) -> dict[str, object]:
     """Fetch State of Denmark listings and ingest via the shared portal path.
 
     Injectables (`session`, `session_rejected`, `membership_auth`,
-    `fetch_listings`, `enrich_detail`, `unattended`) support hermetic tests.
+    `fetch_listings`, `enrich_detail`, `unattended`, `on_status_message`,
+    `on_status`) support hermetic tests and report/dashboard stages.
     When omitted, parser defaults are used (local session file, 15‑minute
     login wait, board listing/detail fetch). When disabled, skip fetch/ingest.
     When the session is missing or rejected, membership auth opens a real
     browser login, waits for a usable session, and persists it when obtained
     (attended and unattended alike — never a quiet no-login skip).
     Listing fetch ``RuntimeError`` and login ``RuntimeError`` (e.g. no
-    controlled browser) return idle + ``error`` (IT-DAY parity; do not abort
-    the sync pipeline). Auth failure (401 / login wall) clears the bad session
-    and re-enters open → wait → persist once.
+    controlled browser / harvest-permission failure) return idle + ``error``
+    (IT-DAY parity; do not abort the sync pipeline) and surface the failure
+    via ``on_status_message`` / ``on_status`` when provided. Auth failure
+    (401 / login wall) clears the bad session and re-enters open → wait →
+    persist once.
     """
     if not enabled:
         print("State of Denmark portal sync: not enabled in profile")
@@ -147,7 +248,10 @@ def sync_state_of_denmark_portal(
         usable_session = load_persisted_session()
     if usable_session is None:
         usable_session, login_error = _sod_login_contained(
-            membership_auth, unattended=unattended
+            membership_auth,
+            unattended=unattended,
+            on_status_message=on_status_message,
+            on_status=on_status,
         )
         if login_error is not None:
             print(f"State of Denmark portal sync skipped: {login_error}")
@@ -164,6 +268,12 @@ def sync_state_of_denmark_portal(
             }
 
     ensure_db(db_path)
+    # Fetch sub-stage only after a usable session — not during pre-session wait.
+    _sod_emit_status(
+        "Fetching listings",
+        on_status_message=on_status_message,
+        on_status=on_status,
+    )
     listings: list[dict] | None = None
     for attempt in (0, 1):
         try:
@@ -182,7 +292,10 @@ def sync_state_of_denmark_portal(
                     "error": str(exc),
                 }
             usable_session, login_error = _sod_login_contained(
-                membership_auth, unattended=unattended
+                membership_auth,
+                unattended=unattended,
+                on_status_message=on_status_message,
+                on_status=on_status,
             )
             if login_error is not None:
                 print(f"State of Denmark portal sync skipped: {login_error}")

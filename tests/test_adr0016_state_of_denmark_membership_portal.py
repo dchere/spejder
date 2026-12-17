@@ -15,6 +15,7 @@ import importlib
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from typing import Any, Callable, Optional
 from unittest.mock import patch
 from spejder.config import AppConfig
@@ -67,17 +68,41 @@ THEN_S2_FAILURE = (
     "shared ingest path without that detail enrichment"
 )
 THEN_S3_SUCCESS = (
-    "Real browser login opens; after login a usable session is persisted "
-    "locally; fetch then proceeds with widest filters, listing discovery, "
-    "detail enrichment when available, and shared portal → ingest"
+    "Real browser login opens using a persistent non-anonymous profile "
+    "(not a throwaway anonymous profile); a usable session is harvested and "
+    "persisted locally; fetch then proceeds with widest filters, listing "
+    "discovery, detail enrichment when available, and shared portal → ingest"
 )
 THEN_S3_FAILURE = (
+    "Sync ends that portal login attempt with a harvest/permission failure "
+    "status visible in the report/dashboard (distinct from any in-progress "
+    "login wait status); no usable session is persisted from that failure; "
+    "this portal does not ingest new rows on that attempt"
+)
+THEN_S3_TIMEOUT = (
     "No usable session is persisted from that wait; this portal does not "
     "ingest new rows on that attempt"
 )
 THEN_S3_UNATTENDED = (
     "Spejder opens real browser login and waits; it does not skip this portal "
     "or finish that portal step as a quiet no-login failure"
+)
+THEN_S4_SUCCESS = (
+    "Report/dashboard shows the current login sub-stage as exactly one of: "
+    "opening login, waiting for login, harvesting session (not a single "
+    "static opening line for the whole wait). The fetch sub-stage appears "
+    "only after a usable session exists — not during the pre-session login wait"
+)
+THEN_S4_FAILURE = (
+    "Report/dashboard shows a harvest/permission failure status for this "
+    "portal login, not an in-progress login wait status"
+)
+
+# ADR-0016 S4 / S3 login status product language (report/dashboard).
+LOGIN_SUB_STAGES = (
+    "opening login",
+    "waiting for login",
+    "harvesting session",
 )
 
 
@@ -89,6 +114,172 @@ def _portal_sync():
             "ADR-0016: missing spejder.workflows.portal_sync "
             "(State of Denmark rides the existing portal → ingest path)"
         ) from exc
+
+
+def _normalize_status(text: Any) -> str:
+    return " ".join(str(text or "").lower().split())
+
+
+def _login_sub_stage(text: Any) -> str | None:
+    """Return the named login sub-stage if ``text`` is exactly one of them."""
+    normalized = _normalize_status(text)
+    hits = [stage for stage in LOGIN_SUB_STAGES if stage in normalized]
+    if len(hits) == 1:
+        return hits[0]
+    return None
+
+
+def _is_static_opening_only_status(text: Any) -> bool:
+    """True for a single static opening line (not a named login sub-stage)."""
+    if _login_sub_stage(text) is not None:
+        return False
+    normalized = _normalize_status(text)
+    static_markers = (
+        "checking state of denmark",
+        "opening controlled browser",
+        "state of denmark: opening",
+    )
+    return any(marker in normalized for marker in static_markers)
+
+
+def _is_fetch_sub_stage(text: Any) -> bool:
+    """True when status looks like board fetch (not login / portal open)."""
+    if _login_sub_stage(text) is not None:
+        return False
+    if _is_harvest_permission_failure_status(text):
+        return False
+    if _is_static_opening_only_status(text):
+        return False
+    normalized = _normalize_status(text)
+    return any(
+        marker in normalized
+        for marker in (
+            "fetching listing",
+            "fetch listings",
+            "fetching jobs",
+            "fetching positions",
+            "enriching",
+            "detail enrichment",
+        )
+    ) or (
+        "fetch" in normalized
+        and "login" not in normalized
+        and "checking" not in normalized
+    )
+
+
+def _is_harvest_permission_failure_status(text: Any) -> bool:
+    """True when status is a harvest/permission failure (not login wait)."""
+    normalized = _normalize_status(text)
+    has_harvest = "harvest" in normalized
+    has_permission = "permission" in normalized
+    has_fail = any(
+        word in normalized
+        for word in ("fail", "error", "denied", "blocked", "cannot", "unable")
+    )
+    if has_harvest and has_permission:
+        return True
+    if (has_harvest or has_permission) and has_fail:
+        return True
+    return False
+
+
+def _is_in_progress_login_wait_status(text: Any) -> bool:
+    """True for an in-progress login wait sub-stage (not harvest failure)."""
+    if _is_harvest_permission_failure_status(text):
+        return False
+    return _login_sub_stage(text) is not None
+
+
+_DURABLE_PROFILE_DIR_ATTRS = (
+    "browser_profile_dir",
+    "user_data_dir",
+    "persistent_user_data_dir",
+    "profile_dir",
+    "persistent_profile_dir",
+)
+
+
+def _is_throwaway_temp_profile_path(path: Any) -> bool:
+    """True for per-session mkdtemp / temp-root browser profiles."""
+    text = str(path or "").strip()
+    if not text:
+        return True
+    normalized = os.path.abspath(os.path.expanduser(text))
+    temp_root = os.path.abspath(tempfile.gettempdir())
+    if normalized == temp_root or normalized.startswith(temp_root + os.sep):
+        return True
+    base = os.path.basename(normalized).lower()
+    if "spejder-sod-chrome-" in base:
+        return True
+    if base.startswith("tmp") and "spejder" in base:
+        return True
+    return False
+
+
+def _profile_attr(obj: Any, name: str) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(name)
+    return getattr(obj, name, None)
+
+
+def _durable_profile_dir(obj: Any) -> str | None:
+    """Return a durable (non-throwaway) profile/user-data dir from auth or open kwargs.
+
+    The first non-empty candidate wins; a throwaway temp path rejects (None).
+    """
+    for attr in _DURABLE_PROFILE_DIR_ATTRS:
+        path = _profile_attr(obj, attr)
+        if path is None or not str(path).strip():
+            continue
+        text = str(path).strip()
+        if _is_throwaway_temp_profile_path(text):
+            return None
+        return text
+    return None
+
+
+def _explicitly_persistent_profile(obj: Any) -> bool:
+    if bool(_profile_attr(obj, "anonymous")):
+        return False
+    if bool(_profile_attr(obj, "anonymous_profile")):
+        return False
+    if bool(_profile_attr(obj, "throwaway_profile")):
+        return False
+    if bool(_profile_attr(obj, "ephemeral_profile")):
+        return False
+    if bool(_profile_attr(obj, "persistent_profile")):
+        return True
+    if bool(_profile_attr(obj, "use_persistent_profile")):
+        return True
+    mode = str(_profile_attr(obj, "profile_mode") or "").strip().lower()
+    return mode == "persistent"
+
+
+def _auth_uses_persistent_non_anonymous_profile(auth: Any) -> bool:
+    """True when login uses an explicitly persistent, non-anonymous durable profile.
+
+    ``anonymous=False`` alone is not enough: require an explicit persistent
+    marker and a durable (non-temp) user-data / profile directory.
+    """
+    if not _explicitly_persistent_profile(auth):
+        return False
+    if _durable_profile_dir(auth) is None:
+        return False
+    return True
+
+
+def _open_kwargs_use_persistent_non_anonymous_profile(
+    open_kwargs: dict[str, Any],
+) -> bool:
+    """True when open_browser_login recorded a durable non-anonymous profile."""
+    return _auth_uses_persistent_non_anonymous_profile(open_kwargs)
+
+
+def _report_dashboard_status_texts(
+    stage_messages: list[tuple[str, str]],
+) -> list[str]:
+    return [str(message) for _stage_id, message in stage_messages]
 
 
 def _require(mod: Any, name: str, *, adr_label: str, then: str) -> Any:
@@ -173,25 +364,56 @@ def _count_jobs(db_path: str, *, source: str | None = None) -> int:
 
 
 class _FakeMembershipAuth:
-    """Controllable open / wait / persist seam for hermetic S3 tests."""
+    """Controllable open / wait / persist seam for hermetic S3/S4 tests."""
 
     def __init__(
         self,
         *,
         complete_login: bool = True,
         session: str = "adr0016-usable-session",
+        harvest_permission_failure: bool = False,
+        mid_wait_observer: Callable[[], None] | None = None,
     ) -> None:
         self.complete_login = complete_login
         self.session = session
+        self.harvest_permission_failure = harvest_permission_failure
+        self.mid_wait_observer = mid_wait_observer
         self.open_calls: list[dict[str, Any]] = []
         self.wait_calls: list[dict[str, Any]] = []
         self.persist_calls: list[Any] = []
 
     def open_browser_login(self, **kwargs: Any) -> None:
-        self.open_calls.append(dict(kwargs))
+        recorded = dict(kwargs)
+        # Surface durable-profile config from the auth object when open
+        # kwargs omit it (factory-configured auth) so open_calls can assert.
+        for attr in (
+            *_DURABLE_PROFILE_DIR_ATTRS,
+            "persistent_profile",
+            "use_persistent_profile",
+            "profile_mode",
+            "anonymous",
+            "anonymous_profile",
+            "throwaway_profile",
+            "ephemeral_profile",
+        ):
+            if attr in recorded:
+                continue
+            value = getattr(self, attr, None)
+            if value is not None:
+                recorded[attr] = value
+        self.open_calls.append(recorded)
 
     def wait_for_usable_session(self, **kwargs: Any) -> Any:
         self.wait_calls.append(dict(kwargs))
+        if self.mid_wait_observer is not None:
+            self.mid_wait_observer()
+        if self.harvest_permission_failure:
+            # Browser may already look logged in; harvest/OS permission blocks
+            # a usable session. Product must surface this (not a healthy wait).
+            raise RuntimeError(
+                "State of Denmark: harvest/permission failure "
+                "(browser looks logged in; OS blocked session harvest)"
+            )
         if self.complete_login:
             return self.session
         return None
@@ -354,6 +576,60 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
         )
         # Keep sync_fn referenced so Dev wiring stays discoverable.
         self.assertTrue(callable(sync_fn))
+
+    def _run_gui_sod_login_attempt(
+        self,
+        *,
+        adr_label: str,
+        then: str,
+        auth: _FakeMembershipAuth,
+        board: _FakeSodBoard | None = None,
+    ) -> tuple[list[tuple[str, str]], dict[str, object]]:
+        """Drive GUI sync through SoD login with injectable auth/board.
+
+        Forwards ``on_status_message`` / ``on_status`` from GUI into the sync
+        seam when present so mid-wait report/dashboard stages can surface.
+        """
+        sync_fn = _require_sod_sync(adr_label=adr_label, then=then)
+        board = board or _FakeSodBoard()
+        stage_messages: list[tuple[str, str]] = []
+        captured: dict[str, Any] = {}
+
+        def _drive_gui_sod(*_a: Any, **kwargs: Any) -> dict[str, object]:
+            if not bool(kwargs.get("enabled", True)):
+                return {**_ITDAY_IDLE, "skipped_disabled": True}
+            call_kw: dict[str, Any] = {
+                "enabled": True,
+                "session": None,
+                "session_rejected": True,
+                "membership_auth": auth,
+                "fetch_listings": board.fetch_listings,
+                "enrich_detail": board.enrich_detail,
+                "unattended": bool(kwargs.get("unattended", False)),
+            }
+            for key in ("on_status_message", "on_status"):
+                if key in kwargs:
+                    call_kw[key] = kwargs[key]
+            stats = sync_fn(self.db_path, **call_kw)
+            captured["stats"] = stats
+            return stats
+
+        context = replace(
+            self._gui_context(sod_enabled=True, adr_label=adr_label, then=then),
+            on_stage=lambda sid, msg: stage_messages.append((sid, msg)),
+        )
+        with patch(
+            "spejder.workflows.gui_sync.sync_itday_portal",
+            return_value=dict(_ITDAY_IDLE),
+        ), patch(
+            "spejder.workflows.gui_sync.get_jobs_for_description_triage",
+            return_value=[],
+        ), patch(
+            "spejder.workflows.gui_sync.sync_state_of_denmark_portal",
+            side_effect=_drive_gui_sod,
+        ):
+            run_inbox_sync(context)
+        return stage_messages, dict(captured.get("stats") or {})
 
     # --- S1 -----------------------------------------------------------------
 
@@ -598,10 +874,10 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
     # --- S3 -----------------------------------------------------------------
 
     def test_s3_success_browser_login_persist_then_fetch(self) -> None:
-        """ADR-0016 S3 Success: Real browser login opens; after login a usable
-        session is persisted locally; fetch then proceeds with widest filters,
-        listing discovery, detail enrichment when available, and shared
-        portal → ingest.
+        """ADR-0016 S3 Success: Real browser login opens using a persistent
+        non-anonymous profile; usable session harvested and persisted; fetch
+        then proceeds with widest filters, listing discovery, detail
+        enrichment when available, and shared portal → ingest.
         """
         adr = "ADR-0016 S3 Success"
         then = THEN_S3_SUCCESS
@@ -623,6 +899,33 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
 
         default_auth = StateOfDenmarkMembershipAuth()
         runtime_auth = runtime_membership_auth()
+        # (P) durable non-anonymous profile — not throwaway anonymous default.
+        # anonymous=False alone must not pass; require explicit persistent +
+        # durable (non-temp) user-data / profile dir.
+        for label, auth_obj in (
+            ("StateOfDenmarkMembershipAuth()", default_auth),
+            ("runtime_membership_auth()", runtime_auth),
+        ):
+            self.assertTrue(
+                _auth_uses_persistent_non_anonymous_profile(auth_obj),
+                msg=(
+                    f"{adr}: {then} — {label} must open real browser login "
+                    "using a persistent non-anonymous profile (not a "
+                    "throwaway anonymous profile); need explicit persistent "
+                    "marker and durable user-data/profile dir"
+                ),
+            )
+            self.assertFalse(
+                bool(getattr(auth_obj, "anonymous", False)),
+                msg=f"{adr}: {then} — {label} must not be anonymous",
+            )
+            self.assertIsNotNone(
+                _durable_profile_dir(auth_obj),
+                msg=(
+                    f"{adr}: {then} — {label} must expose a durable "
+                    "(non-temp) user-data/profile dir"
+                ),
+            )
         for label, login_url in (
             ("SOD_LOGIN_URL", SOD_LOGIN_URL),
             (
@@ -708,6 +1011,19 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
 
         self.assertGreaterEqual(len(auth.open_calls), 1, msg=f"{adr}: {then}")
         self.assertGreaterEqual(len(auth.wait_calls), 1, msg=f"{adr}: {then}")
+        # Hermetic open path must record the durable profile (kwargs and/or
+        # auth attrs). A mock with only anonymous=False still fails here.
+        self.assertTrue(
+            any(
+                _open_kwargs_use_persistent_non_anonymous_profile(call)
+                for call in auth.open_calls
+            ),
+            msg=(
+                f"{adr}: {then} — open_browser_login must record a persistent "
+                f"non-anonymous durable profile "
+                f"(got open_calls={auth.open_calls!r})"
+            ),
+        )
         self.assertEqual(
             auth.persist_calls, ["sess-after-login"], msg=f"{adr}: {then}"
         )
@@ -773,12 +1089,74 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             "ADR0016_ENRICHED", row2["raw_text"] or "", msg=f"{adr}: {then}"
         )
 
-    def test_s3_failure_wait_ends_without_session_no_ingest(self) -> None:
-        """ADR-0016 S3 Failure that matters: No usable session is persisted
-        from that wait; this portal does not ingest new rows on that attempt.
+    def test_s3_failure_harvest_permission_no_session_no_ingest(self) -> None:
+        """ADR-0016 S3 Failure that matters: harvest/permission failure status
+        visible in report/dashboard (distinct from in-progress login wait);
+        no usable session persisted; no new rows ingested.
         """
         adr = "ADR-0016 S3 Failure that matters"
         then = THEN_S3_FAILURE
+        board = _FakeSodBoard(listings=[_listing_entry()])
+        before = _count_jobs(self.db_path)
+        auth = _FakeMembershipAuth(harvest_permission_failure=True)
+
+        stage_messages, stats = self._run_gui_sod_login_attempt(
+            adr_label=adr, then=then, auth=auth, board=board
+        )
+
+        self.assertGreaterEqual(len(auth.open_calls), 1, msg=f"{adr}: {then}")
+        self.assertGreaterEqual(len(auth.wait_calls), 1, msg=f"{adr}: {then}")
+        self.assertEqual(auth.persist_calls, [], msg=f"{adr}: {then}")
+        self.assertEqual(board.fetch_calls, [], msg=f"{adr}: {then}")
+        self.assertEqual(
+            int(stats.get("inserted_new", 0) or 0), 0, msg=f"{adr}: {then}"
+        )
+        self.assertEqual(_count_jobs(self.db_path), before, msg=f"{adr}: {then}")
+
+        status_texts = _report_dashboard_status_texts(stage_messages)
+        harvest_statuses = [
+            text
+            for text in status_texts
+            if _is_harvest_permission_failure_status(text)
+        ]
+        self.assertTrue(
+            harvest_statuses,
+            msg=(
+                f"{adr}: {then} — report/dashboard must show a "
+                f"harvest/permission failure status (got {status_texts!r})"
+            ),
+        )
+        # Final portal-login-related status must not remain an in-progress wait.
+        login_related = [
+            text
+            for text in status_texts
+            if _is_harvest_permission_failure_status(text)
+            or _is_in_progress_login_wait_status(text)
+            or _is_static_opening_only_status(text)
+        ]
+        self.assertTrue(login_related, msg=f"{adr}: {then}")
+        final_login_status = login_related[-1]
+        self.assertTrue(
+            _is_harvest_permission_failure_status(final_login_status),
+            msg=(
+                f"{adr}: {then} — final login status must be harvest/permission "
+                f"failure, not in-progress wait (got {final_login_status!r})"
+            ),
+        )
+        self.assertFalse(
+            _is_in_progress_login_wait_status(final_login_status),
+            msg=(
+                f"{adr}: {then} — harvest/permission failure must be distinct "
+                f"from in-progress login wait (got {final_login_status!r})"
+            ),
+        )
+
+    def test_s3_timeout_wait_ends_without_session_no_ingest(self) -> None:
+        """ADR-0016 S3 Timeout: No usable session is persisted from that wait;
+        this portal does not ingest new rows on that attempt.
+        """
+        adr = "ADR-0016 S3 Timeout"
+        then = THEN_S3_TIMEOUT
         auth = _FakeMembershipAuth(complete_login=False)
         board = _FakeSodBoard(listings=[_listing_entry()])
         before = _count_jobs(self.db_path)
@@ -936,6 +1314,186 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
         finally:
             if saved_env is not None:
                 os.environ[_ENV_LOGIN_WAIT] = saved_env
+
+    # --- S4 -----------------------------------------------------------------
+
+    def test_s4_success_login_sub_stage_not_static_no_fetch_during_wait(
+        self,
+    ) -> None:
+        """ADR-0016 S4 Success: Report/dashboard shows the current login
+        sub-stage as exactly one of: opening login, waiting for login,
+        harvesting session (not a single static opening line for the whole
+        wait). The fetch sub-stage appears only after a usable session
+        exists — not during the pre-session login wait.
+        """
+        adr = "ADR-0016 S4 Success"
+        then = THEN_S4_SUCCESS
+        mid_wait_statuses: list[str] = []
+        stage_messages_box: list[list[tuple[str, str]]] = [[]]
+
+        def _observe_mid_wait() -> None:
+            mid_wait_statuses[:] = _report_dashboard_status_texts(
+                stage_messages_box[0]
+            )
+
+        auth = _FakeMembershipAuth(
+            complete_login=True,
+            session="sess-s4-ok",
+            mid_wait_observer=_observe_mid_wait,
+        )
+        board = _FakeSodBoard(
+            listings=[_listing_entry()],
+            detail_by_link={
+                SOD_LISTING_LINK: {"raw_text": "full posting ADR0016_ENRICHED"},
+            },
+        )
+
+        # Capture the live stage_messages list used by the GUI helper.
+        sync_fn = _require_sod_sync(adr_label=adr, then=then)
+        stage_messages: list[tuple[str, str]] = []
+        stage_messages_box[0] = stage_messages
+        captured: dict[str, Any] = {}
+
+        def _drive_gui_sod(*_a: Any, **kwargs: Any) -> dict[str, object]:
+            if not bool(kwargs.get("enabled", True)):
+                return {**_ITDAY_IDLE, "skipped_disabled": True}
+            call_kw: dict[str, Any] = {
+                "enabled": True,
+                "session": None,
+                "session_rejected": True,
+                "membership_auth": auth,
+                "fetch_listings": board.fetch_listings,
+                "enrich_detail": board.enrich_detail,
+                "unattended": bool(kwargs.get("unattended", False)),
+            }
+            for key in ("on_status_message", "on_status"):
+                if key in kwargs:
+                    call_kw[key] = kwargs[key]
+            stats = sync_fn(self.db_path, **call_kw)
+            captured["stats"] = stats
+            return stats
+
+        context = replace(
+            self._gui_context(sod_enabled=True, adr_label=adr, then=then),
+            on_stage=lambda sid, msg: stage_messages.append((sid, msg)),
+        )
+        with patch(
+            "spejder.workflows.gui_sync.sync_itday_portal",
+            return_value=dict(_ITDAY_IDLE),
+        ), patch(
+            "spejder.workflows.gui_sync.get_jobs_for_description_triage",
+            return_value=[],
+        ), patch(
+            "spejder.workflows.gui_sync.sync_state_of_denmark_portal",
+            side_effect=_drive_gui_sod,
+        ):
+            run_inbox_sync(context)
+
+        self.assertGreaterEqual(len(auth.open_calls), 1, msg=f"{adr}: {then}")
+        self.assertGreaterEqual(len(auth.wait_calls), 1, msg=f"{adr}: {then}")
+        self.assertTrue(
+            mid_wait_statuses,
+            msg=f"{adr}: {then} — mid-wait observer must see report statuses",
+        )
+
+        # Current report/dashboard line during pre-session wait (latest emit).
+        # A brief named emission then a static opening line must still fail.
+        current_status = mid_wait_statuses[-1]
+        current_sub_stage = _login_sub_stage(current_status)
+        self.assertIsNotNone(
+            current_sub_stage,
+            msg=(
+                f"{adr}: {then} — current report/dashboard status during "
+                f"pre-session wait must be exactly one of: opening login, "
+                f"waiting for login, harvesting session (not a static "
+                f"opening line or other status; got current={current_status!r} "
+                f"in mid-wait {mid_wait_statuses!r})"
+            ),
+        )
+        self.assertIn(
+            current_sub_stage,
+            LOGIN_SUB_STAGES,
+            msg=f"{adr}: {then} — got current={current_status!r}",
+        )
+        self.assertFalse(
+            _is_static_opening_only_status(current_status),
+            msg=(
+                f"{adr}: {then} — current status must not be a single static "
+                f"opening line for the wait (got {current_status!r})"
+            ),
+        )
+
+        # Fetch sub-stage only after usable session — not during pre-session wait.
+        self.assertFalse(
+            _is_fetch_sub_stage(current_status),
+            msg=(
+                f"{adr}: {then} — fetch sub-stage must not be current during "
+                f"the pre-session login wait (got {current_status!r})"
+            ),
+        )
+        mid_fetch = [
+            text for text in mid_wait_statuses if _is_fetch_sub_stage(text)
+        ]
+        self.assertEqual(
+            mid_fetch,
+            [],
+            msg=(
+                f"{adr}: {then} — fetch sub-stage must not appear during the "
+                f"pre-session login wait (got {mid_fetch!r} in "
+                f"{mid_wait_statuses!r})"
+            ),
+        )
+
+    def test_s4_failure_harvest_permission_not_login_wait_status(self) -> None:
+        """ADR-0016 S4 Failure that matters: Report/dashboard shows a
+        harvest/permission failure status for this portal login, not an
+        in-progress login wait status.
+        """
+        adr = "ADR-0016 S4 Failure that matters"
+        then = THEN_S4_FAILURE
+        auth = _FakeMembershipAuth(harvest_permission_failure=True)
+
+        stage_messages, _stats = self._run_gui_sod_login_attempt(
+            adr_label=adr, then=then, auth=auth
+        )
+
+        status_texts = _report_dashboard_status_texts(stage_messages)
+        harvest_statuses = [
+            text
+            for text in status_texts
+            if _is_harvest_permission_failure_status(text)
+        ]
+        self.assertTrue(
+            harvest_statuses,
+            msg=(
+                f"{adr}: {then} — report/dashboard must show a "
+                f"harvest/permission failure status for this portal login "
+                f"(got {status_texts!r})"
+            ),
+        )
+        login_related = [
+            text
+            for text in status_texts
+            if _is_harvest_permission_failure_status(text)
+            or _is_in_progress_login_wait_status(text)
+            or _is_static_opening_only_status(text)
+        ]
+        self.assertTrue(login_related, msg=f"{adr}: {then}")
+        final_login_status = login_related[-1]
+        self.assertTrue(
+            _is_harvest_permission_failure_status(final_login_status),
+            msg=(
+                f"{adr}: {then} — must show harvest/permission failure, not "
+                f"an in-progress login wait status (got {final_login_status!r})"
+            ),
+        )
+        self.assertFalse(
+            _is_in_progress_login_wait_status(final_login_status),
+            msg=(
+                f"{adr}: {then} — must not remain an in-progress login wait "
+                f"status (got {final_login_status!r})"
+            ),
+        )
 
 
 if __name__ == "__main__":

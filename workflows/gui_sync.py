@@ -138,12 +138,19 @@ def run_inbox_sync(context: GuiSyncContext) -> InboxSyncResult:
         sod_enabled = context.runtime_profile.state_of_denmark_portal_sync_enabled
         if sod_enabled:
             _emit_stage(context, "portal", "Checking State of Denmark job portal")
+
+        def _on_sod_status(message: str) -> None:
+            _emit_stage(context, "portal", message)
+
         sod_stats = sync_state_of_denmark_portal(
             context.db_path,
             entry_transform=entry_transform,
             enabled=sod_enabled,
             membership_auth=runtime_membership_auth(),
             unattended=True,
+            on_status_message=(
+                _on_sod_status if sod_enabled and context.on_stage is not None else None
+            ),
         )
         portal_inserted_new = int(portal_stats.get("inserted_new", 0) or 0) + int(
             sod_stats.get("inserted_new", 0) or 0
@@ -334,9 +341,8 @@ def run_inbox_sync(context: GuiSyncContext) -> InboxSyncResult:
             )
 
         _emit_stage(context, "dedupe", "Deduplicating positions")
-        dedupe_result = {"groups_merged": 0, "rows_updated": 0, "rows_deleted": 0}
         try:
-            dedupe_result = run_cross_source_dedupe(
+            run_cross_source_dedupe(
                 context.db_path,
                 log_prefix="Background sync: cross-source dedupe",
             )
