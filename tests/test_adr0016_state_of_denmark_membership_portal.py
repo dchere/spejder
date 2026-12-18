@@ -162,6 +162,17 @@ _MISSING_TOOLS_OPERATOR_CHOICE_RE = re.compile(
     r"turn\s+.+?\s+off\s+in\s+profile)",
     re.IGNORECASE,
 )
+# Setup cue must start with activating the project venv, then the full
+# ``pip install playwright && playwright install chromium`` chain (chromium
+# required). Bare ``playwright install`` or pip-only is not enough.
+_MISSING_TOOLS_VENV_BEFORE_PLAYWRIGHT_RE = re.compile(
+    r"(?:source\s+(?:\S+/)?\.venv/bin/activate|"
+    r"(?:activate|activating)\s+(?:the\s+)?"
+    r"(?:project\s+)?(?:virtual\s+)?(?:environment|venv)\b)"
+    r".{0,240}?"
+    r"pip\s+install\s+playwright\s*&&\s*playwright\s+install\s+chromium",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 def _portal_sync():
@@ -221,13 +232,20 @@ def _sod_browser_tools_ready_override(
 
 
 def _is_missing_browser_tools_warning(text: Any) -> bool:
-    """True for the report/dashboard missing optional browser-tools warning."""
+    """True for the report/dashboard missing optional browser-tools warning.
+
+    Requires activate-venv cue then the full
+    ``pip install playwright && playwright install chromium`` chain (chromium
+    required), plus install-or-turn-SoD-off operator choice.
+    """
     raw = str(text or "").strip()
     if not raw:
         return False
     if not _MISSING_BROWSER_TOOLS_WARNING_RE.search(raw):
         return False
     if not _MISSING_TOOLS_OPERATOR_CHOICE_RE.search(raw):
+        return False
+    if not _MISSING_TOOLS_VENV_BEFORE_PLAYWRIGHT_RE.search(raw):
         return False
     return True
 
@@ -2128,9 +2146,12 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             warnings,
             msg=(
                 f"{adr}: {then} — report/dashboard must show a warning that "
-                "optional controlled-browser tools are missing and the "
-                "operator can install them or turn the State of Denmark "
-                f"checkbox off (got statuses={status_texts!r})"
+                "optional controlled-browser tools are missing; setup must "
+                "start with activating the project virtual environment "
+                "(e.g. source .venv/bin/activate) before "
+                "pip install playwright && playwright install chromium "
+                "(and/or turn the State of Denmark checkbox off) "
+                f"(got statuses={status_texts!r})"
             ),
         )
         self.assertEqual(

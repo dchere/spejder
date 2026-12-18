@@ -137,7 +137,9 @@ _SOD_LOGIN_FAILURE_STATUS = (
 # ADR-0016 S5: missing optional SoD controlled-browser tools (report/dashboard).
 _SOD_MISSING_BROWSER_TOOLS_WARNING = (
     "State of Denmark: optional controlled-browser tools are missing — "
-    "install them or turn the State of Denmark checkbox off"
+    "install them with source .venv/bin/activate then "
+    "pip install playwright && playwright install chromium, "
+    "or turn the State of Denmark checkbox off"
 )
 
 
@@ -278,10 +280,11 @@ def sync_state_of_denmark_portal(
     login wait, board listing/detail fetch). When disabled, skip fetch/ingest
     (no extended-prerequisite check).
     When enabled, check ``controlled_browser_tools_ready`` before login/reopen;
-    if missing → report/dashboard warning (install or turn SoD off), return
-    idle + ``skipped_missing_tools`` (not ``skipped_disabled``), no login
-    window. When the session is missing or rejected, membership auth opens a
-    real browser login, waits for a usable session, and persists it when
+    if missing → report/dashboard warning (``source .venv/bin/activate`` then
+    ``pip install playwright && playwright install chromium``, or turn SoD
+    off), return idle + ``skipped_missing_tools`` (not ``skipped_disabled``),
+    no login window. When the session is missing or rejected, membership auth
+    opens a real browser login, waits for a usable session, and persists it when
     obtained (attended and unattended alike — never a quiet no-login skip).
     Disk session JSON is a reopen aid only: Spejder reopens the durable
     profile (``reopen_for_board_fetch``) before product fetch, or re-enters
