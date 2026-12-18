@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING, Callable, Optional, Protocol
 from spejder.config import AppConfig
 from spejder.core import save_profile
 from spejder.db import (
-    ensure_db,
     get_jobs_for_active_rescore,
     get_jobs_for_description_triage,
 )
@@ -14,6 +13,8 @@ from spejder.extractors.skill_extractor import _learn_skill_patterns_from_positi
 from spejder.jobs import ingest_docs_to_db, rescore_active_jobs
 from spejder.llm import LocalLLM
 from spejder.parsers import email_parser
+from spejder.parsers.state_of_denmark_portal import runtime_membership_auth
+from spejder.workflows.company_catalog import run_empty_company_prune
 from spejder.workflows.dashboard import DashboardRebuildQueue
 from spejder.workflows.deduplication import run_cross_source_dedupe
 from spejder.workflows.ingest_utils import (
@@ -27,7 +28,11 @@ from spejder.workflows.job_enrichment import (
     _generate_missing_descriptions_for_ingest,
     make_translate_job_entry_for_storage,
 )
-from spejder.workflows.portal_sync import sync_itday_portal
+from spejder.workflows.portal_sync import (
+    sync_itday_portal,
+    sync_state_of_denmark_portal,
+)
+from spejder.workflows.profile_learning import run_profile_keyword_learning
 from spejder.workflows.progress_eta import (
     DESCRIPTIONS_STAGE_MESSAGE,
     SKILLS_STAGE_MESSAGE,
@@ -36,8 +41,7 @@ from spejder.workflows.progress_eta import (
     ingest_eta_store_path,
     skills_eta_store_path,
 )
-from spejder.workflows.company_catalog import run_empty_company_prune
-from spejder.workflows.profile_learning import run_profile_keyword_learning
+from spejder.workflows.place_catalog import run_empty_place_prune
 from spejder.workflows.skill_hygiene import run_skill_hygiene_stages
 from spejder.workflows.sync_log import (
     IngestProgressTracker,
@@ -132,7 +136,30 @@ def run_inbox_sync(context: GuiSyncContext) -> InboxSyncResult:
             entry_transform=entry_transform,
             enabled=portal_enabled,
         )
-        if int(portal_stats.get("inserted_new", 0) or 0) > 0:
+        sod_enabled = context.runtime_profile.state_of_denmark_portal_sync_enabled
+        if sod_enabled:
+            _emit_stage(context, "portal", "Checking State of Denmark job portal")
+
+        def _on_sod_status(message: str) -> None:
+            _emit_stage(context, "portal", message)
+
+        sod_stats = sync_state_of_denmark_portal(
+            context.db_path,
+            entry_transform=entry_transform,
+            enabled=sod_enabled,
+            membership_auth=runtime_membership_auth(),
+            unattended=True,
+            on_status_message=(
+                _on_sod_status if sod_enabled and context.on_stage is not None else None
+            ),
+        )
+        portal_inserted_new = int(portal_stats.get("inserted_new", 0) or 0) + int(
+            sod_stats.get("inserted_new", 0) or 0
+        )
+        portal_found = int(portal_stats.get("found", 0) or 0) + int(
+            sod_stats.get("found", 0) or 0
+        )
+        if portal_inserted_new > 0:
             _emit_stage(context, "portal_dedupe", "Deduplicating portal positions")
             try:
                 run_cross_source_dedupe(
@@ -145,18 +172,21 @@ def run_inbox_sync(context: GuiSyncContext) -> InboxSyncResult:
         if (
             not docs
             and not has_missing_descriptions
-            and int(portal_stats.get("inserted_new", 0) or 0) == 0
+            and portal_inserted_new == 0
         ):
-            if portal_stats.get("skipped_disabled"):
+            both_disabled = bool(portal_stats.get("skipped_disabled")) and bool(
+                sod_stats.get("skipped_disabled")
+            )
+            if both_disabled:
                 print(
                     "Background sync: no documents in inbox, no missing descriptions, "
-                    "and IT-DAY portal sync disabled (portal_sync=disabled), skipping"
+                    "and portal sync disabled (portal_sync=disabled), skipping"
                 )
             else:
                 print(
                     "Background sync: no documents in inbox, no missing descriptions, "
-                    "and no new IT-DAY portal positions "
-                    f"(portal_found={portal_stats.get('found', 0)}), skipping"
+                    "and no new portal positions "
+                    f"(portal_found={portal_found}), skipping"
                 )
             _emit_stage(context, "skipped", "Nothing to sync")
             return InboxSyncResult(status="skipped")
@@ -312,16 +342,15 @@ def run_inbox_sync(context: GuiSyncContext) -> InboxSyncResult:
             )
 
         _emit_stage(context, "dedupe", "Deduplicating positions")
-        dedupe_result = {"groups_merged": 0, "rows_updated": 0, "rows_deleted": 0}
         try:
-            dedupe_result = run_cross_source_dedupe(
+            run_cross_source_dedupe(
                 context.db_path,
                 log_prefix="Background sync: cross-source dedupe",
             )
         except Exception as exc:
             print(f"Background sync: cross-source dedupe failed: {exc}")
 
-        new_count = int(portal_stats.get("inserted_new", 0) or 0) + int(
+        new_count = portal_inserted_new + int(
             ingest_stats.get("inserted_new", 0) or 0
         )
         if new_count > 0 and context.after_ingest_dashboard_refresh is not None:
@@ -536,10 +565,22 @@ def run_inbox_sync(context: GuiSyncContext) -> InboxSyncResult:
                 reason=f"empty companies pruned (count={len(pruned_empty)})"
             )
 
+        pruned_empty_places = run_empty_place_prune(
+            context.db_path,
+            on_stage=lambda stage_id, message: _emit_stage(context, stage_id, message),
+        )
+        print(
+            f"Background sync: pruned empty places (count={len(pruned_empty_places)})"
+        )
+        if pruned_empty_places:
+            context.queue_dashboard_rebuild(
+                reason=f"empty places pruned (count={len(pruned_empty_places)})"
+            )
+
         print(
             f"Background sync done: input_files={len(docs)}, processed={ingest_stats.get('processed', 0)}, "
             f"inserted={ingest_stats.get('inserted_new', 0)}, skipped_existing={ingest_stats.get('skipped_existing', 0)}, "
-            f"portal_found={portal_stats.get('found', 0)}, portal_inserted={portal_stats.get('inserted_new', 0)}, "
+            f"portal_found={portal_found}, portal_inserted={portal_inserted_new}, "
             f"skills_updated={skills_updated}, blocked_rescored={blocked_rescored}"
         )
         _emit_stage(context, "done", "Inbox sync pipeline complete")
@@ -554,7 +595,7 @@ _SYNC_COMPLETE_MESSAGE = "Sync complete — reload the page to see new positions
 _SYNC_COMPLETE_AFTER_REFRESH_MESSAGE = "Sync complete"
 _SYNC_SKIPPED_MESSAGE = (
     "Nothing to sync — inbox is empty, descriptions are up to date, "
-    "and IT-DAY portal has no new positions"
+    "and portals have no new positions"
 )
 _SYNC_REBUILD_TIMEOUT_MESSAGE = (
     "Sync finished — dashboard rebuild may still be in progress; reload when ready"

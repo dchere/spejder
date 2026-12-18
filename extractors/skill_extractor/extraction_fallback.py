@@ -6,8 +6,9 @@ from typing import Optional
 from spejder.config import AppConfig
 
 from .constants import SKILL_CUE_PATTERN
-from .filtering import _filter_extracted_skills, _passes_phrase_quality
+from .filtering import _passes_phrase_quality
 from .normalization import _normalize_skill_name
+from .post_extract_map import map_post_extract_skills
 from .short_token_gates import _short_token_evidence_ok
 
 
@@ -75,4 +76,19 @@ def _filter_fallback_skills(
     db_path: str,
     known_keys: set[str],
 ) -> list[str]:
-    return _filter_extracted_skills(skills, profile, db_path, known_keys)
+    # ADR-0014: Hybrid post-extract mapper (quality → Merge → non-merged filters).
+    # same_job seeds known hits already in this extract; mapper also grows
+    # targets from earlier accepts so near-forms can remap in-pass.
+    catalog_forms = sorted(known_keys)
+    same_job_forms = [
+        skill
+        for skill in skills
+        if _normalize_skill_name(skill).lower() in known_keys
+    ]
+    return map_post_extract_skills(
+        skills,
+        catalog=catalog_forms,
+        same_job=same_job_forms,
+        profile=profile,
+        db_path=db_path,
+    )

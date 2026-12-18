@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from spejder.server.context import ServerRuntime
 from spejder.server.routers.companies import router as companies_router
+from spejder.server.routers.places import router as places_router
 from spejder.server.routers.jobs import router as jobs_router
 from spejder.server.routers.jobs_applied_extras import router as jobs_applied_extras_router
 from spejder.server.routers.ops import router as ops_router
@@ -87,6 +88,7 @@ def create_app(
     app.include_router(skills_router)
     app.include_router(skills_block_delete_router)
     app.include_router(companies_router)
+    app.include_router(places_router)
     app.include_router(ops_router)
     app.include_router(portrait_router)
     app.include_router(profile_router)

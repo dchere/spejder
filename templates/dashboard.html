@@ -14,7 +14,136 @@
             {% include "partials/dashboard_card_corners.css" %}
             {% include "partials/dashboard_skills.css" %}
             {% include "partials/dashboard_companies.css" %}
-            /* Skills/Companies wraps reserve this below sticky chrome (covers wrapped tabs). */
+            /* Places tab: Companies-pattern table/bulk/modals (inlined; no separate places CSS partial). */
+            .places-wrap {
+                background: #fff;
+                border: 1px solid #ddd;
+                border-radius: 10px;
+                padding: 12px;
+                box-sizing: border-box;
+            }
+            .places-wrap:not(.hidden) {
+                display: flex;
+                flex-direction: column;
+                max-height: calc(100vh - var(--dashboard-chrome-offset, 12rem));
+                max-height: calc(100dvh - var(--dashboard-chrome-offset, 12rem));
+            }
+            .places-table-scroll {
+                flex: 1 1 auto;
+                min-height: 0;
+                overflow: auto;
+                border: 1px solid #eee;
+                border-radius: 6px;
+            }
+            .places-table { width: 100%; border-collapse: separate; border-spacing: 0; min-width: 920px; }
+            .places-table th, .places-table td { border-bottom: 1px solid #eee; text-align: left; padding: 8px; font-size: 13px; }
+            .places-table th:nth-child(-n+3),
+            .places-table td:nth-child(-n+3) {
+                width: 1%;
+                white-space: nowrap;
+                padding-left: 4px;
+                padding-right: 4px;
+                text-align: center;
+            }
+            .places-table td:nth-child(-n+3) input[type="checkbox"] {
+                margin: 0;
+                min-width: 1.1rem;
+                min-height: 1.1rem;
+                vertical-align: middle;
+            }
+            .places-table th:nth-child(-n+3) .places-sort-indicator {
+                width: 0;
+                margin-left: 0;
+                overflow: visible;
+            }
+            .places-table th:nth-child(5),
+            .places-table td:nth-child(5) { width: 100%; }
+            .places-table th:nth-child(6),
+            .places-table td:nth-child(6) {
+                width: 1%;
+                white-space: nowrap;
+            }
+            .places-table th {
+                background: #fafafa;
+                font-weight: 700;
+                position: sticky;
+                top: 0;
+                z-index: 2;
+                box-shadow: 0 1px 0 #eee;
+            }
+            .places-table tbody tr.place-row-added-today td { background: #fff6e8; }
+            .places-table tbody tr.place-row-selected td {
+                background: #e5f3ea;
+                font-weight: 600;
+                color: #1e3d2f;
+            }
+            .places-table tbody tr.place-row-selected.place-row-added-today td { background: #eaf2dc; }
+            .places-table tbody tr.place-row-selected.place-row-added-today td:first-child {
+                box-shadow: inset 3px 0 0 #c9962a;
+            }
+            .places-table th.places-sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+            .places-table th.places-sortable:hover { background: #f0f4fa; }
+            .places-sort-indicator { display: inline-block; width: 0.9em; margin-left: 4px; color: #6b7a99; font-size: 11px; }
+            .places-table th.places-sort-active .places-sort-indicator::after { content: '▲'; }
+            .places-table th.places-sort-active.places-sort-desc .places-sort-indicator::after { content: '▼'; }
+            .places-bulk-bar { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; flex: 0 0 auto; }
+            .places-bulk-bar button:disabled { opacity: 0.55; cursor: not-allowed; }
+            #places-selected-label { font-size: 13px; color: #555; min-width: 6rem; }
+            .place-merge-btn { border: 1px solid #0a58ca; color: #0a58ca; background: #fff; border-radius: 6px; padding: 6px 10px; cursor: pointer; font-size: 13px; }
+            .place-delete-btn { border: 1px solid #cc8c8c; color: #7b1111; background: #fff; border-radius: 6px; padding: 6px 10px; cursor: pointer; font-size: 13px; }
+            .rename-place-btn { border: 1px solid #0a58ca; color: #0a58ca; background: #fff; border-radius: 6px; padding: 4px 8px; cursor: pointer; margin-right: 6px; }
+            .delete-place-btn { border: 1px solid #cc8c8c; color: #7b1111; background: #fff; border-radius: 6px; padding: 4px 8px; cursor: pointer; }
+            .places-table .rename-place-btn, .places-table .delete-place-btn {
+                display: inline-flex; align-items: center; justify-content: center;
+                padding: 4px; min-width: 24px; min-height: 24px; line-height: 0;
+            }
+            .places-table .rename-place-btn { margin-right: 6px; }
+            .places-table th.places-action, .places-table td.places-action { white-space: nowrap; text-align: center; }
+            .places-table .rename-place-btn svg, .places-table .delete-place-btn svg { width: 14px; height: 14px; }
+            .place-name-link { text-align: left; }
+            .place-merge-modal, .place-avoid-modal {
+                position: fixed; inset: 0; z-index: 40; display: flex;
+                align-items: center; justify-content: center;
+            }
+            .place-merge-modal.hidden, .place-avoid-modal.hidden { display: none; }
+            .place-merge-modal-backdrop, .place-avoid-modal-backdrop {
+                position: absolute; inset: 0; background: rgba(0, 0, 0, 0.35);
+            }
+            .place-merge-modal-panel, .place-avoid-modal-panel {
+                position: relative; z-index: 1; background: #fff; border-radius: 10px;
+                border: 1px solid #ccc; padding: 16px 18px; min-width: min(28rem, 92vw);
+                max-width: 92vw; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+            }
+            .place-merge-modal-title, .place-avoid-modal-title { margin: 0 0 10px 0; font-size: 1.1rem; }
+            .place-merge-modal-label { display: block; font-size: 13px; margin-bottom: 4px; }
+            .place-merge-display-name {
+                width: 100%; box-sizing: border-box; border: 1px solid #bbb; border-radius: 6px;
+                padding: 8px; font-size: 13px; margin-bottom: 8px;
+            }
+            .place-merge-modal-hint { margin: 0 0 6px 0; font-size: 12px; color: #555; }
+            .place-merge-name-list {
+                list-style: none; margin: 0 0 12px 0; padding: 0; max-height: 10rem; overflow: auto;
+                border: 1px solid #eee; border-radius: 6px; user-select: text;
+            }
+            .place-merge-name-item {
+                padding: 6px 10px; font-size: 13px; cursor: pointer; border-bottom: 1px solid #f0f0f0;
+            }
+            .place-merge-name-item:hover { background: #f0f4fa; }
+            .place-merge-modal-actions, .place-avoid-modal-actions {
+                display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap;
+            }
+            .place-avoid-modal-message { margin: 0 0 14px 0; font-size: 13px; color: #333; line-height: 1.4; }
+            .place-merge-cancel-btn, .place-avoid-cancel-btn, .place-avoid-no-btn {
+                border: 1px solid #bbb; color: #333; background: #fff; border-radius: 6px;
+                padding: 6px 12px; cursor: pointer; font-size: 13px;
+            }
+            .place-merge-btn, .place-avoid-yes-btn {
+                border: 1px solid #0a58ca; color: #fff; background: #0a58ca; border-radius: 6px;
+                padding: 6px 12px; cursor: pointer; font-size: 13px;
+            }
+            .place-merge-modal-actions .place-merge-btn:disabled,
+            .place-merge-modal-actions .place-merge-cancel-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+            /* Skills/Companies/Places wraps reserve this below sticky chrome (covers wrapped tabs). */
             :root { --dashboard-chrome-offset: 12rem; }
             /* Title + tabs (+ Show hidden) stay visible while the page scrolls. */
             .dashboard-sticky-chrome {
@@ -91,6 +220,7 @@
                     <button id="btn-stopped" class="mode-btn" type="button">Stopped ({{ len_stopped_items }})</button>
                     <button id="btn-skills" class="mode-btn" type="button">Skills ({{ len_skills_items }})</button>
                     <button id="btn-companies" class="mode-btn" type="button">Companies ({{ len_companies_items }})</button>
+                    <button id="btn-places" class="mode-btn" type="button">Places ({{ len_places_items }})</button>
                     <button id="btn-edited-today" class="mode-btn" type="button">Edited today ({{ len_viewed_today_items }})</button>
                     <span id="tab-refresh-status" class="tab-refresh-status"></span>
                     <div class="controls-actions">
@@ -155,6 +285,44 @@
         </section>
         {% include "partials/dashboard_companies_merge_modal.html" %}
         {% include "partials/dashboard_companies_avoid_modal.html" %}
+        <section id="panel-places" class="places-wrap hidden">
+            <div class="places-bulk-bar">
+                {% if len_places_items > 0 %}
+                <span id="places-selected-label">0 selected</span>
+                <button type="button" id="btn-merge-places" class="place-merge-btn" disabled onclick="mergeSelectedPlaces(this)" title="Merge selected places into one display name">Merge</button>
+                <button type="button" id="btn-delete-place" class="place-delete-btn" disabled onclick="deleteSelectedPlaces(this)" title="Delete selected places and all membership jobs">Delete</button>
+                {% endif %}
+            </div>
+            <div class="places-table-scroll">
+                {{ places_table_html }}
+            </div>
+        </section>
+        <div id="place-merge-modal" class="place-merge-modal hidden" hidden aria-hidden="true">
+            <div class="place-merge-modal-backdrop" data-place-merge-dismiss tabindex="-1"></div>
+            <div class="place-merge-modal-panel" role="dialog" aria-modal="true" aria-labelledby="place-merge-title">
+                <h2 id="place-merge-title" class="place-merge-modal-title">Merge places</h2>
+                <label class="place-merge-modal-label" for="place-merge-display-name">Display name</label>
+                <input id="place-merge-display-name" class="place-merge-display-name" type="text" autocomplete="off" spellcheck="false">
+                <p class="place-merge-modal-hint">Click a name to use it, or copy from the list.</p>
+                <ul id="place-merge-name-list" class="place-merge-name-list"></ul>
+                <div class="place-merge-modal-actions">
+                    <button type="button" id="place-merge-cancel" class="place-merge-cancel-btn">Cancel</button>
+                    <button type="button" id="place-merge-confirm" class="place-merge-btn">Merge</button>
+                </div>
+            </div>
+        </div>
+        <div id="place-avoid-modal" class="place-avoid-modal hidden" hidden aria-hidden="true">
+            <div class="place-avoid-modal-backdrop" data-place-avoid-dismiss tabindex="-1"></div>
+            <div class="place-avoid-modal-panel" role="dialog" aria-modal="true" aria-labelledby="place-avoid-title">
+                <h2 id="place-avoid-title" class="place-avoid-modal-title">Avoid place</h2>
+                <p id="place-avoid-message" class="place-avoid-modal-message"></p>
+                <div class="place-avoid-modal-actions">
+                    <button type="button" id="place-avoid-cancel" class="place-avoid-cancel-btn">Cancel</button>
+                    <button type="button" id="place-avoid-no" class="place-avoid-no-btn">No</button>
+                    <button type="button" id="place-avoid-yes" class="place-avoid-yes-btn">Yes</button>
+                </div>
+            </div>
+        </div>
         <section id="panel-edited-today" class="grid hidden">{{ viewed_today_cards }}</section>
         <section id="panel-portrait" class="portrait-wrap hidden">
             {% for block in bootstrap_blocks %}
@@ -186,6 +354,7 @@
             const btnStopped = document.getElementById('btn-stopped');
             const btnSkills = document.getElementById('btn-skills');
             const btnCompanies = document.getElementById('btn-companies');
+            const btnPlaces = document.getElementById('btn-places');
             const btnPortrait = document.getElementById('btn-portrait');
             const panelRelevant = document.getElementById('panel-relevant');
             const panelNotRelevant = document.getElementById('panel-not-relevant');
@@ -195,6 +364,7 @@
             const panelStopped = document.getElementById('panel-stopped');
             const panelSkills = document.getElementById('panel-skills');
             const panelCompanies = document.getElementById('panel-companies');
+            const panelPlaces = document.getElementById('panel-places');
             const panelPortrait = document.getElementById('panel-portrait');
             const portraitEditor = document.getElementById('portrait-editor');
             const portraitDiffWrap = null;
@@ -277,6 +447,7 @@
                 const isStopped = mode === 'stopped';
                 const isSkills = mode === 'skills';
                 const isCompanies = mode === 'companies';
+                const isPlaces = mode === 'places';
                 const isPortrait = mode === 'portrait';
                 const isProfile = mode === 'profile';
                 panelRelevant.classList.toggle('hidden', !isRelevant);
@@ -287,6 +458,7 @@
                 panelStopped.classList.toggle('hidden', !isStopped);
                 panelSkills.classList.toggle('hidden', !isSkills);
                 if (panelCompanies) panelCompanies.classList.toggle('hidden', !isCompanies);
+                if (panelPlaces) panelPlaces.classList.toggle('hidden', !isPlaces);
                 panelPortrait.classList.toggle('hidden', !isPortrait);
                 if (panelProfile) panelProfile.classList.toggle('hidden', !isProfile);
                 btnRelevant.classList.toggle('active', isRelevant);
@@ -297,6 +469,7 @@
                 btnStopped.classList.toggle('active', isStopped);
                 btnSkills.classList.toggle('active', isSkills);
                 if (btnCompanies) btnCompanies.classList.toggle('active', isCompanies);
+                if (btnPlaces) btnPlaces.classList.toggle('active', isPlaces);
                 btnPortrait.classList.toggle('active', isPortrait);
                 if (btnProfile) btnProfile.classList.toggle('active', isProfile);
                 const showHiddenTab = isRelevant || isNotRelevant || isApplied || isInterview || isStopped;
@@ -327,9 +500,564 @@
             {% include "partials/dashboard_companies_avoid.js" %}
             {% include "partials/dashboard_companies_merge.js" %}
 
+            /* Places tab handlers (inlined; Companies-pattern promote/avoid/merge/rename/delete/sort). */
+            function getSelectedPlaceRows() {
+                const table = document.getElementById('places-table');
+                if (!table) return [];
+                return Array.from(table.querySelectorAll('tbody tr')).filter((row) => {
+                    const checkbox = row.querySelector('.place-row-select');
+                    return checkbox && checkbox.checked;
+                });
+            }
+
+            function placesLocalTodayKey() {
+                const now = new Date();
+                const y = now.getFullYear();
+                const m = String(now.getMonth() + 1).padStart(2, '0');
+                const d = String(now.getDate()).padStart(2, '0');
+                return `${y}-${m}-${d}`;
+            }
+
+            function syncPlaceRowHighlights() {
+                const table = document.getElementById('places-table');
+                if (!table) return;
+                const todayKey = placesLocalTodayKey();
+                table.querySelectorAll('tbody tr').forEach((row) => {
+                    const checkbox = row.querySelector('.place-row-select');
+                    row.classList.toggle('place-row-selected', Boolean(checkbox && checkbox.checked));
+                    const addedKey = String(row.dataset.sortAddedAt || '').slice(0, 10);
+                    row.classList.toggle(
+                        'place-row-added-today',
+                        Boolean(addedKey && addedKey !== '0000' && addedKey === todayKey)
+                    );
+                });
+            }
+
+            function updatePlacesBulkBar() {
+                const rows = getSelectedPlaceRows();
+                const label = document.getElementById('places-selected-label');
+                const mergeBtn = document.getElementById('btn-merge-places');
+                const deleteBtn = document.getElementById('btn-delete-place');
+                const selectAll = document.getElementById('places-select-all');
+                const table = document.getElementById('places-table');
+                const rowCheckboxes = table ? Array.from(table.querySelectorAll('.place-row-select')) : [];
+                const count = rows.length;
+                syncPlaceRowHighlights();
+                if (label) {
+                    label.textContent = count === 1 ? '1 selected' : `${count} selected`;
+                }
+                if (mergeBtn) {
+                    const mergeModal = document.getElementById('place-merge-modal');
+                    const mergeModalOpen = !!(mergeModal && !mergeModal.hasAttribute('hidden'));
+                    mergeBtn.disabled = mergeModalOpen || count < 2;
+                }
+                if (deleteBtn) deleteBtn.disabled = count === 0;
+                if (selectAll && rowCheckboxes.length > 0) {
+                    const checkedCount = rowCheckboxes.filter((checkbox) => checkbox.checked).length;
+                    selectAll.checked = checkedCount === rowCheckboxes.length;
+                    selectAll.indeterminate = checkedCount > 0 && checkedCount < rowCheckboxes.length;
+                } else if (selectAll) {
+                    selectAll.checked = false;
+                    selectAll.indeterminate = false;
+                }
+            }
+
+            function toggleSelectAllPlaces(checked) {
+                const table = document.getElementById('places-table');
+                if (!table) return;
+                table.querySelectorAll('.place-row-select').forEach((checkbox) => {
+                    checkbox.checked = checked;
+                });
+                updatePlacesBulkBar();
+            }
+
+            function bulkPlaceDeleteConfirmMessage(rows) {
+                const names = rows.map((row) => row.dataset.displayName || '');
+                const preview = names.length <= 5
+                    ? names.join(', ')
+                    : `${names.slice(0, 5).join(', ')} and ${names.length - 5} more`;
+                const jobsTotal = rows.reduce(
+                    (sum, row) => sum + (Number(row.dataset.jobCount) || 0),
+                    0
+                );
+                return (
+                    `Delete ${rows.length} place${rows.length === 1 ? '' : 's'} (${preview}) ` +
+                    `and ${jobsTotal} job(s)? This cannot be undone.`
+                );
+            }
+
+            async function renamePlaceRow(placeId, displayName, btnEl) {
+                const current = displayName || '';
+                const nextName = prompt('Rename place to:', current);
+                if (nextName === null) return;
+                const trimmed = nextName.trim();
+                if (!trimmed) {
+                    alert('Display name is required');
+                    return;
+                }
+                if (trimmed === current.trim()) return;
+                if (btnEl) btnEl.disabled = true;
+                try {
+                    const response = await fetch(apiUrl('/api/place/rename'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            place_id: Number(placeId),
+                            display_name: trimmed,
+                        }),
+                    });
+                    const data = await response.json();
+                    if (!response.ok || !data.ok) {
+                        throw new Error(data.error || 'Request failed');
+                    }
+                    if (typeof waitForRebuildThenReload === 'function') {
+                        await waitForRebuildThenReload('places');
+                    } else {
+                        window.location.reload();
+                    }
+                } catch (err) {
+                    alert(`Failed to rename place: ${err.message}`);
+                    if (btnEl) btnEl.disabled = false;
+                }
+            }
+
+            async function reloadPlacesAfterDelete(rebuilt) {
+                if (rebuilt && typeof waitForRebuildThenReload === 'function') {
+                    await waitForRebuildThenReload('places');
+                } else if (typeof reloadWithTab === 'function') {
+                    reloadWithTab('places');
+                } else {
+                    window.location.reload();
+                }
+            }
+
+            async function deleteSelectedPlaces(btnEl) {
+                const rows = getSelectedPlaceRows();
+                if (rows.length === 0) return;
+                if (!confirm(bulkPlaceDeleteConfirmMessage(rows))) return;
+                if (btnEl) btnEl.disabled = true;
+                try {
+                    const response = await fetch(apiUrl('/api/place/delete-batch'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            place_ids: rows.map((row) => Number(row.dataset.placeId)),
+                        }),
+                    });
+                    const data = await response.json();
+                    if (!response.ok || !data.ok) {
+                        throw new Error(data.error || 'Request failed');
+                    }
+                    await reloadPlacesAfterDelete((data.deleted_ids || []).length > 0);
+                } catch (err) {
+                    alert(`Failed to delete places: ${err.message}`);
+                    updatePlacesBulkBar();
+                }
+            }
+
+            async function deletePlaceRow(placeId, displayName, jobCount, btnEl) {
+                const name = displayName || '';
+                const jobs = Number(jobCount) || 0;
+                if (!confirm(
+                    `Delete place "${name}" and its ${jobs} job(s)? This cannot be undone.`
+                )) {
+                    return;
+                }
+                if (btnEl) btnEl.disabled = true;
+                try {
+                    const response = await fetch(apiUrl('/api/place/delete'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ place_id: Number(placeId) }),
+                    });
+                    const data = await response.json();
+                    if (!response.ok || !data.ok) {
+                        throw new Error(data.error || 'Request failed');
+                    }
+                    await reloadPlacesAfterDelete(!data.already_gone);
+                } catch (err) {
+                    alert(`Failed to delete place: ${err.message}`);
+                    if (btnEl) btnEl.disabled = false;
+                }
+            }
+
+            async function setPlacePromote(placeId, promote, inputEl) {
+                const row = inputEl ? inputEl.closest('tr') : null;
+                const prevChecked = !promote;
+                if (inputEl) inputEl.disabled = true;
+                try {
+                    const response = await fetch(apiUrl('/api/place/promote'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            place_id: Number(placeId),
+                            promote: Boolean(promote),
+                        }),
+                    });
+                    const data = await response.json();
+                    if (!response.ok || !data.ok) {
+                        throw new Error(data.error || 'Request failed');
+                    }
+                    if (row) {
+                        row.dataset.sortPromote = promote ? '1' : '0';
+                    }
+                    if (data.changed && typeof waitForRebuildThenReload === 'function') {
+                        await waitForRebuildThenReload('places');
+                    }
+                } catch (err) {
+                    if (inputEl) inputEl.checked = prevChecked;
+                    alert(`Failed to update promote: ${err.message}`);
+                } finally {
+                    if (inputEl) inputEl.disabled = false;
+                }
+            }
+
+            let placeAvoidDialogResolver = null;
+
+            function closePlaceAvoidModal(choice) {
+                const modal = document.getElementById('place-avoid-modal');
+                if (modal) {
+                    modal.classList.add('hidden');
+                    modal.setAttribute('hidden', '');
+                    modal.setAttribute('aria-hidden', 'true');
+                }
+                document.removeEventListener('keydown', onPlaceAvoidKeydown);
+                const resolve = placeAvoidDialogResolver;
+                placeAvoidDialogResolver = null;
+                if (resolve) resolve(choice || 'cancel');
+            }
+
+            function onPlaceAvoidKeydown(event) {
+                if (event.key !== 'Escape') return;
+                event.preventDefault();
+                closePlaceAvoidModal('cancel');
+            }
+
+            function openPlaceAvoidDialog(avoidOn) {
+                return new Promise((resolve) => {
+                    const modal = document.getElementById('place-avoid-modal');
+                    const title = document.getElementById('place-avoid-title');
+                    const message = document.getElementById('place-avoid-message');
+                    const yesBtn = document.getElementById('place-avoid-yes');
+                    const noBtn = document.getElementById('place-avoid-no');
+                    const cancelBtn = document.getElementById('place-avoid-cancel');
+                    if (!modal || !yesBtn || !noBtn || !cancelBtn) {
+                        resolve('cancel');
+                        return;
+                    }
+                    placeAvoidDialogResolver = resolve;
+                    if (title) {
+                        title.textContent = avoidOn ? 'Turn Avoid on' : 'Turn Avoid off';
+                    }
+                    if (message) {
+                        message.textContent = avoidOn
+                            ? 'Yes: set Avoid and mark not-yet-viewed membership jobs as viewed. No: set Avoid only (future ingest still auto-views). Cancel: leave unchanged.'
+                            : 'Yes: clear Avoid and unview safe non-pipeline viewed membership jobs (not Applied / Interview / Stopped). No: clear Avoid only. Cancel: leave unchanged.';
+                    }
+                    const finish = (choice) => () => closePlaceAvoidModal(choice);
+                    yesBtn.onclick = finish('yes');
+                    noBtn.onclick = finish('no');
+                    cancelBtn.onclick = finish('cancel');
+                    modal.querySelectorAll('[data-place-avoid-dismiss]').forEach((el) => {
+                        el.onclick = finish('cancel');
+                    });
+                    modal.classList.remove('hidden');
+                    modal.removeAttribute('hidden');
+                    modal.setAttribute('aria-hidden', 'false');
+                    document.addEventListener('keydown', onPlaceAvoidKeydown);
+                    yesBtn.focus();
+                });
+            }
+
+            async function setPlaceAvoid(placeId, avoid, inputEl) {
+                const row = inputEl ? inputEl.closest('tr') : null;
+                const prevChecked = !avoid;
+                if (inputEl) inputEl.checked = prevChecked;
+                const choice = await openPlaceAvoidDialog(Boolean(avoid));
+                if (choice === 'cancel') return;
+                if (inputEl) {
+                    inputEl.checked = Boolean(avoid);
+                    inputEl.disabled = true;
+                }
+                try {
+                    const response = await fetch(apiUrl('/api/place/avoid'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            place_id: Number(placeId),
+                            avoid: Boolean(avoid),
+                            bulk: choice === 'yes',
+                        }),
+                    });
+                    const data = await response.json();
+                    if (!response.ok || !data.ok) {
+                        throw new Error(data.error || 'Request failed');
+                    }
+                    if (row) {
+                        row.dataset.sortAvoid = avoid ? '1' : '0';
+                    }
+                    if (data.changed && typeof waitForRebuildThenReload === 'function') {
+                        await waitForRebuildThenReload('places');
+                    }
+                } catch (err) {
+                    if (inputEl) inputEl.checked = prevChecked;
+                    alert(`Failed to update avoid: ${err.message}`);
+                } finally {
+                    if (inputEl) inputEl.disabled = false;
+                }
+            }
+
+            let placeMergeState = null;
+
+            function isPlaceMergeInFlight() {
+                return !!(placeMergeState && placeMergeState.inFlight);
+            }
+
+            function setPlaceMergeDialogBusy(busy) {
+                const confirmBtn = document.getElementById('place-merge-confirm');
+                const cancel = document.getElementById('place-merge-cancel');
+                if (confirmBtn) confirmBtn.disabled = busy;
+                if (cancel) cancel.disabled = busy;
+            }
+
+            function buildPlaceMergeCandidates(rows) {
+                const candidates = rows.map((row) => ({
+                    id: Number(row.dataset.placeId),
+                    name: row.dataset.displayName || '',
+                    jobCount: Number(row.dataset.jobCount) || 0,
+                }));
+                candidates.sort((a, b) => b.jobCount - a.jobCount);
+                return candidates;
+            }
+
+            function onPlaceMergeKeydown(event) {
+                if (event.key !== 'Escape') return;
+                if (isPlaceMergeInFlight()) return;
+                event.preventDefault();
+                closePlaceMergeModal();
+            }
+
+            function closePlaceMergeModal(options) {
+                const force = !!(options && options.force);
+                if (isPlaceMergeInFlight() && !force) return;
+                const modal = document.getElementById('place-merge-modal');
+                if (modal) {
+                    modal.classList.add('hidden');
+                    modal.setAttribute('hidden', '');
+                    modal.setAttribute('aria-hidden', 'true');
+                }
+                placeMergeState = null;
+                setPlaceMergeDialogBusy(false);
+                document.removeEventListener('keydown', onPlaceMergeKeydown);
+                updatePlacesBulkBar();
+            }
+
+            function openPlaceMergeModal(candidates) {
+                if (isPlaceMergeInFlight()) return;
+                const modal = document.getElementById('place-merge-modal');
+                const title = document.getElementById('place-merge-title');
+                const input = document.getElementById('place-merge-display-name');
+                const list = document.getElementById('place-merge-name-list');
+                const confirmBtn = document.getElementById('place-merge-confirm');
+                const cancel = document.getElementById('place-merge-cancel');
+                const mergeBtn = document.getElementById('btn-merge-places');
+                if (!modal || !input || !list || candidates.length < 2) return;
+
+                placeMergeState = {
+                    ids: candidates.map((c) => c.id),
+                    inFlight: false,
+                };
+                if (title) {
+                    title.textContent = `Merge ${candidates.length} places`;
+                }
+                input.value = candidates[0].name || '';
+                if (confirmBtn) confirmBtn.disabled = false;
+                if (cancel) cancel.disabled = false;
+                if (mergeBtn) mergeBtn.disabled = true;
+
+                list.replaceChildren();
+                candidates.forEach((candidate) => {
+                    const item = document.createElement('li');
+                    item.className = 'place-merge-name-item';
+                    item.textContent = candidate.name;
+                    item.title = 'Click to use as display name';
+                    item.addEventListener('click', () => {
+                        input.value = candidate.name;
+                        input.focus();
+                        input.select();
+                    });
+                    list.appendChild(item);
+                });
+
+                modal.classList.remove('hidden');
+                modal.removeAttribute('hidden');
+                modal.setAttribute('aria-hidden', 'false');
+                document.removeEventListener('keydown', onPlaceMergeKeydown);
+                document.addEventListener('keydown', onPlaceMergeKeydown);
+                input.focus();
+                input.select();
+            }
+
+            function mergeSelectedPlaces(_btnEl) {
+                const rows = getSelectedPlaceRows();
+                if (rows.length < 2) return;
+                openPlaceMergeModal(buildPlaceMergeCandidates(rows));
+            }
+
+            async function confirmPlaceMerge() {
+                if (!placeMergeState || placeMergeState.inFlight) return;
+                const input = document.getElementById('place-merge-display-name');
+                const trimmed = (input ? input.value : '').trim();
+                if (!trimmed) {
+                    alert('Display name is required');
+                    return;
+                }
+                const placeIds = placeMergeState.ids.slice();
+                placeMergeState.inFlight = true;
+                setPlaceMergeDialogBusy(true);
+                try {
+                    const response = await fetch(apiUrl('/api/place/merge'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            place_ids: placeIds,
+                            display_name: trimmed,
+                        }),
+                    });
+                    const data = await response.json();
+                    if (!response.ok || !data.ok) {
+                        throw new Error(data.error || 'Request failed');
+                    }
+                    closePlaceMergeModal({ force: true });
+                    if (typeof waitForRebuildThenReload === 'function') {
+                        await waitForRebuildThenReload('places');
+                    } else {
+                        window.location.reload();
+                    }
+                } catch (err) {
+                    if (placeMergeState) {
+                        placeMergeState.inFlight = false;
+                    }
+                    setPlaceMergeDialogBusy(false);
+                    alert(`Failed to merge places: ${err.message}`);
+                    updatePlacesBulkBar();
+                    if (placeMergeState) {
+                        const mergeBtn = document.getElementById('btn-merge-places');
+                        if (mergeBtn) mergeBtn.disabled = true;
+                    }
+                }
+            }
+
+            (function initPlaceMergeModal() {
+                const cancel = document.getElementById('place-merge-cancel');
+                const confirmBtn = document.getElementById('place-merge-confirm');
+                const modal = document.getElementById('place-merge-modal');
+                if (cancel) {
+                    cancel.addEventListener('click', closePlaceMergeModal);
+                }
+                if (confirmBtn) {
+                    confirmBtn.addEventListener('click', confirmPlaceMerge);
+                }
+                if (modal) {
+                    modal.addEventListener('click', (event) => {
+                        if (event.target.closest('[data-place-merge-dismiss]')) {
+                            closePlaceMergeModal();
+                        }
+                    });
+                }
+            })();
+
+            function initPlacesTableSort() {
+                const table = document.getElementById('places-table');
+                if (!table) return;
+                const tbody = table.querySelector('tbody');
+                const headers = Array.from(table.querySelectorAll('th.places-sortable'));
+                if (!tbody || headers.length === 0) return;
+                const sortState = { key: 'name', dir: 1 };
+
+                function rowValue(row, key) {
+                    if (key === 'name') return (row.dataset.sortName || '').toLowerCase();
+                    if (key === 'promote') return Number.parseInt(row.dataset.sortPromote || '0', 10) || 0;
+                    if (key === 'avoid') return Number.parseInt(row.dataset.sortAvoid || '0', 10) || 0;
+                    if (key === 'added_at') return row.dataset.sortAddedAt || '';
+                    if (key === 'job_count') return Number.parseInt(row.dataset.sortJobCount || '0', 10) || 0;
+                    if (key === 'not_viewed') return Number.parseInt(row.dataset.sortNotViewed || '0', 10) || 0;
+                    if (key === 'relevant') return Number.parseInt(row.dataset.sortRelevant || '0', 10) || 0;
+                    if (key === 'not_relevant') return Number.parseInt(row.dataset.sortNotRelevant || '0', 10) || 0;
+                    if (key === 'applied') return Number.parseInt(row.dataset.sortApplied || '0', 10) || 0;
+                    if (key === 'interview') return Number.parseInt(row.dataset.sortInterview || '0', 10) || 0;
+                    if (key === 'stopped') return Number.parseInt(row.dataset.sortStopped || '0', 10) || 0;
+                    if (key === 'alias_count') return Number.parseInt(row.dataset.sortAliasCount || '0', 10) || 0;
+                    return '';
+                }
+
+                function compareRows(a, b) {
+                    const left = rowValue(a, sortState.key);
+                    const right = rowValue(b, sortState.key);
+                    let cmp = 0;
+                    if (typeof left === 'number' && typeof right === 'number') {
+                        cmp = left - right;
+                    } else {
+                        cmp = String(left).localeCompare(String(right));
+                    }
+                    if (cmp !== 0) {
+                        return cmp * sortState.dir;
+                    }
+                    return String(a.dataset.sortName || '').localeCompare(String(b.dataset.sortName || ''));
+                }
+
+                function applySort() {
+                    const rows = Array.from(tbody.querySelectorAll('tr'));
+                    rows.sort(compareRows);
+                    rows.forEach((row) => tbody.appendChild(row));
+                    headers.forEach((header) => {
+                        const active = header.dataset.sortKey === sortState.key;
+                        header.classList.toggle('places-sort-active', active);
+                        header.classList.toggle('places-sort-desc', active && sortState.dir < 0);
+                        if (active) {
+                            header.setAttribute('aria-sort', sortState.dir > 0 ? 'ascending' : 'descending');
+                        } else {
+                            header.removeAttribute('aria-sort');
+                        }
+                    });
+                }
+
+                headers.forEach((header) => {
+                    header.setAttribute('tabindex', '0');
+                    header.setAttribute('role', 'button');
+                    const activateSort = () => {
+                        const key = header.dataset.sortKey || 'name';
+                        if (sortState.key === key) {
+                            sortState.dir *= -1;
+                        } else {
+                            sortState.key = key;
+                            sortState.dir = (key === 'name') ? 1 : -1;
+                        }
+                        applySort();
+                    };
+                    header.addEventListener('click', activateSort);
+                    header.addEventListener('keydown', (event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            activateSort();
+                        }
+                    });
+                });
+
+                applySort();
+                syncPlaceRowHighlights();
+            }
+
             function openCompanyPage(companyName) {
                 if (!companyName) return;
                 const targetUrl = apiUrl(`/company.html?company=${encodeURIComponent(companyName)}`);
+                const popup = window.open(targetUrl, '_blank', 'noopener');
+                if (popup) popup.opener = null;
+            }
+
+            function openPlacePage(placeName) {
+                if (!placeName) return;
+                const targetUrl = apiUrl(`/place.html?place=${encodeURIComponent(placeName)}`);
                 const popup = window.open(targetUrl, '_blank', 'noopener');
                 if (popup) popup.opener = null;
             }
@@ -341,6 +1069,7 @@
             btnStopped.addEventListener('click', () => switchTab('stopped'));
             btnSkills.addEventListener('click', () => switchTab('skills'));
             if (btnCompanies) btnCompanies.addEventListener('click', () => switchTab('companies'));
+            if (btnPlaces) btnPlaces.addEventListener('click', () => switchTab('places'));
             btnEditedToday.addEventListener('click', () => switchTab('edited today'));
             btnPortrait.addEventListener('click', () => setMode('portrait'));
             document.querySelectorAll('#panel-portrait .block-editor').forEach((editor) => {
@@ -513,6 +1242,16 @@
             window.setUnwantedSkill = setUnwantedSkill;
             window.openSkillsForSkill = openSkillsForSkill;
             window.openCompanyPage = openCompanyPage;
+            window.openPlacePage = openPlacePage;
+            window.setPlacePromote = setPlacePromote;
+            window.setPlaceAvoid = setPlaceAvoid;
+            window.updatePlacesBulkBar = updatePlacesBulkBar;
+            window.syncPlaceRowHighlights = syncPlaceRowHighlights;
+            window.toggleSelectAllPlaces = toggleSelectAllPlaces;
+            window.mergeSelectedPlaces = mergeSelectedPlaces;
+            window.renamePlaceRow = renamePlaceRow;
+            window.deleteSelectedPlaces = deleteSelectedPlaces;
+            window.deletePlaceRow = deletePlaceRow;
             window.blockSkill = blockSkill;
             window.deleteSkill = deleteSkill;
             window.forgiveSkill = forgiveSkill;
@@ -545,7 +1284,7 @@
             function initTabFromUrl() {
                 const params = new URLSearchParams(window.location.search);
                 const tab = params.get('tab');
-                const validModes = ['relevant', 'not relevant', 'applied', 'interview', 'stopped', 'skills', 'companies', 'edited today', 'portrait', 'profile'];
+                const validModes = ['relevant', 'not relevant', 'applied', 'interview', 'stopped', 'skills', 'companies', 'places', 'edited today', 'portrait', 'profile'];
                 if (tab && validModes.includes(tab)) {
                     setMode(tab);
                 }
@@ -585,6 +1324,7 @@
             });
             initSkillsTableSort();
             initCompaniesTableSort();
+            initPlacesTableSort();
             initInboxSyncStatus();
             refreshCounts();
         </script>

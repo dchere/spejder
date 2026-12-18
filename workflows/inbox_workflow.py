@@ -9,6 +9,13 @@ from spejder.extractors.skill_extractor import (
 from spejder.jobs import ingest_docs_to_db
 from spejder.llm import LocalLLM
 from spejder.parsers import email_parser
+from spejder.parsers.state_of_denmark_portal import runtime_membership_auth
+from spejder.workflows.company_catalog import run_empty_company_prune
+from spejder.workflows.deduplication import run_cross_source_dedupe
+from spejder.workflows.inbox_report import (
+    summarize_relevant_jobs_for_inbox,
+    write_inbox_dashboard_report,
+)
 from spejder.workflows.ingest_utils import (
     default_parse_quarantine_path,
     delete_processed_inbox_files,
@@ -16,18 +23,16 @@ from spejder.workflows.ingest_utils import (
     print_ingest_file_stats,
     quarantine_unparsed_inbox_files,
 )
-from spejder.workflows.inbox_report import (
-    summarize_relevant_jobs_for_inbox,
-    write_inbox_dashboard_report,
-)
 from spejder.workflows.job_enrichment import (
     _generate_missing_descriptions_for_ingest,
     make_translate_job_entry_for_storage,
     materialize_relevant_and_applied_skills,
 )
-from spejder.workflows.portal_sync import sync_itday_portal
-from spejder.workflows.deduplication import run_cross_source_dedupe
-from spejder.workflows.company_catalog import run_empty_company_prune
+from spejder.workflows.place_catalog import run_empty_place_prune
+from spejder.workflows.portal_sync import (
+    sync_itday_portal,
+    sync_state_of_denmark_portal,
+)
 from spejder.workflows.profile_learning import run_profile_keyword_learning
 from spejder.workflows.skill_hygiene import run_skill_hygiene_stages
 from spejder.workflows.sync_log import (
@@ -75,7 +80,19 @@ def process_inbox(inbox: str = None, db: str = None, profile: str = None, model:
             entry_transform=entry_transform,
             enabled=portal_enabled,
         )
-        if int(portal_stats.get("inserted_new", 0) or 0) > 0:
+        sod_enabled = profile.state_of_denmark_portal_sync_enabled
+        if sod_enabled:
+            sync_log.stage_start("portal", "Checking State of Denmark job portal")
+        sod_stats = sync_state_of_denmark_portal(
+            db_path,
+            entry_transform=entry_transform,
+            enabled=sod_enabled,
+            membership_auth=runtime_membership_auth(),
+        )
+        portal_inserted_new = int(portal_stats.get("inserted_new", 0) or 0) + int(
+            sod_stats.get("inserted_new", 0) or 0
+        )
+        if portal_inserted_new > 0:
             sync_log.stage_start("portal_dedupe", "Deduplicating portal positions")
             run_cross_source_dedupe(
                 db_path,
@@ -88,7 +105,7 @@ def process_inbox(inbox: str = None, db: str = None, profile: str = None, model:
         has_missing_descriptions = bool(missing_descriptions)
         if (
             not docs
-            and int(portal_stats.get("inserted_new", 0) or 0) == 0
+            and portal_inserted_new == 0
             and not has_missing_descriptions
         ):
             print("No documents found in inbox:", inbox)
@@ -358,6 +375,14 @@ def process_inbox(inbox: str = None, db: str = None, profile: str = None, model:
         )
         print(
             f"process-inbox: pruned empty companies (count={len(pruned_empty)})"
+        )
+
+        pruned_empty_places = run_empty_place_prune(
+            db_path,
+            on_stage=sync_log.stage_start,
+        )
+        print(
+            f"process-inbox: pruned empty places (count={len(pruned_empty_places)})"
         )
 
         summarize_relevant_jobs_for_inbox(
