@@ -101,8 +101,11 @@
                 try {
                     let promoteChoice = null;
                     let companyId = null;
+                    let placePromoteChoice = null;
+                    let placeId = null;
                     if (stopped) {
                         let promoteOn = false;
+                        let placePromoteOn = false;
                         try {
                             const statusResp = await fetch(
                                 apiUrl(`/api/company/promote-status?job_id=${encodeURIComponent(jobId)}`)
@@ -115,7 +118,19 @@
                         } catch (_statusErr) {
                             // Fall through: stop without promote dialog if status fails.
                         }
-                        if (promoteOn && companyId) {
+                        try {
+                            const placeStatusResp = await fetch(
+                                apiUrl(`/api/place/promote-status?job_id=${encodeURIComponent(jobId)}`)
+                            );
+                            const placeStatusData = await placeStatusResp.json();
+                            if (placeStatusResp.ok && placeStatusData.ok) {
+                                placePromoteOn = Boolean(placeStatusData.promote);
+                                placeId = placeStatusData.place_id || null;
+                            }
+                        } catch (_placeStatusErr) {
+                            // Fall through: stop without place promote dialog if status fails.
+                        }
+                        if ((promoteOn && companyId) || (placePromoteOn && placeId)) {
                             const doStop = window.confirm('Mark this job as stopped?');
                             if (!doStop) {
                                 inputEl.checked = !stopped;
@@ -123,9 +138,16 @@
                                 return;
                             }
                             // OK = keep Promote; Cancel = clear Promote (stop already confirmed).
-                            promoteChoice = window.confirm(
-                                'Keep promoting this company for the applied-company bonus?\n\nOK = keep · Cancel = clear Promote'
-                            );
+                            if (promoteOn && companyId) {
+                                promoteChoice = window.confirm(
+                                    'Keep promoting this company for the applied-company bonus?\n\nOK = keep · Cancel = clear Promote'
+                                );
+                            }
+                            if (placePromoteOn && placeId) {
+                                placePromoteChoice = window.confirm(
+                                    'Keep promoting this place for the promote bonus?\n\nOK = keep · Cancel = clear Promote'
+                                );
+                            }
                         }
                     }
                     const response = await fetch(apiUrl('/api/interview/stopped'), {
@@ -157,6 +179,28 @@
                             promoteFailedMsg = (promoteErr && promoteErr.message)
                                 ? promoteErr.message
                                 : 'Promote update failed';
+                        }
+                    }
+                    if (placePromoteChoice !== null && placeId) {
+                        try {
+                            const placePromoteResp = await fetch(apiUrl('/api/place/promote'), {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                    place_id: Number(placeId),
+                                    promote: Boolean(placePromoteChoice),
+                                }),
+                            });
+                            const placePromoteData = await placePromoteResp.json();
+                            if (!placePromoteResp.ok || !placePromoteData.ok) {
+                                promoteFailedMsg = placePromoteData.error
+                                    || promoteFailedMsg
+                                    || 'Place promote update failed';
+                            }
+                        } catch (placePromoteErr) {
+                            promoteFailedMsg = (placePromoteErr && placePromoteErr.message)
+                                ? placePromoteErr.message
+                                : (promoteFailedMsg || 'Place promote update failed');
                         }
                     }
                     if (card) {

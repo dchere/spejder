@@ -15,6 +15,7 @@ Coordinates the ingestion of new job postings from the inbox folder, matching jo
 - `spejder.workflows.skill_hygiene` — shared `run_skill_hygiene_stages` (blocked → stale → bad cloud) after pattern learning
 - `spejder.workflows.profile_learning` — shared `run_profile_keyword_learning` after hygiene (stage `profile_learning`)
 - `spejder.workflows.company_catalog` — shared `run_empty_company_prune` after profile learning (stage `empty_companies`)
+- `spejder.workflows.place_catalog` — shared `run_empty_place_prune` after empty-company prune (stage `empty_places`; [ADR-0015](../docs/adr/0015-places-catalog-like-companies.md))
 - `spejder.workflows.sync_log` — append-only `{report_dir}/sync.log` (source=`process_inbox`)
 
 **Sync log:**
@@ -30,6 +31,7 @@ Opens `SyncRunLog` at `default_sync_log_path(report_dir)` for the run (default `
 3c. Shared skill hygiene (`run_skill_hygiene_stages`): same contract as GUI sync — blocked DB cleanup + rescore → stale low-share cleanup + rescore → bad-cloud seed + threshold recalibrate; stages `blocked_skills` / `stale_skills` / `bad_cloud`; `save_profile` when `profile_dirty` (no dashboard queue)
 3d. Shared profile keyword learning (`run_profile_keyword_learning`): stage `profile_learning`; wraps `update_profile_from_db_signals` (learned keywords / missing skills); prints `Profile learning: labeled=…`
 3e. Shared empty-company prune (`run_empty_company_prune`): stage `empty_companies`; full-catalog prune; prints `process-inbox: pruned empty companies (count=N)` (no dashboard rebuild)
+3f. Shared empty-place prune (`run_empty_place_prune`): stage `empty_places`; full-catalog prune; prints `process-inbox: pruned empty places (count=N)` (no dashboard rebuild)
 4. Summarize relevant jobs + write inbox report
 
 Portal sync runs (when enabled) even when the inbox is empty. Early return only when the inbox is empty, the portal inserted zero new rows, **and** there are no triage-scope missing descriptions (`get_jobs_for_description_triage(..., limit=1)` — same helper as ingest description generation). Viewed non-pipeline empty-description rows do not keep the pipeline alive; Hidden empty-description rows do. If the portal inserted rows (or triage-scope descriptions are missing), the enrichment/report pipeline continues and still requires a model (`SystemExit` without one — existing constraint).

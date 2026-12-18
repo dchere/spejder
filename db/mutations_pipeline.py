@@ -19,6 +19,14 @@ def _job_company_raw(cur, job_id: int) -> str:
     return str(row[0] or "") if row else ""
 
 
+def _job_company_and_place_raw(cur, job_id: int) -> tuple[str, str]:
+    cur.execute("SELECT company, place FROM jobs WHERE id=?", (int(job_id),))
+    row = cur.fetchone()
+    if not row:
+        return "", ""
+    return str(row[0] or ""), str(row[1] or "")
+
+
 def _auto_promote_for_company_raw(db_path: str, company_raw: str) -> None:
     text = (company_raw or "").strip()
     if not text:
@@ -42,6 +50,30 @@ def _auto_clear_promote_for_company_raw(db_path: str, company_raw: str) -> None:
         auto_clear_promote_if_untouched_and_idle(db_path, int(ref.id))
 
 
+def _auto_promote_for_place_raw(db_path: str, place_raw: str) -> None:
+    text = (place_raw or "").strip()
+    if not text:
+        return
+    from .places_flags import ensure_place_for_raw
+    from .places_flags_auto import auto_promote_if_untouched
+
+    place_id = ensure_place_for_raw(db_path, text)
+    if place_id is not None:
+        auto_promote_if_untouched(db_path, place_id)
+
+
+def _auto_clear_promote_for_place_raw(db_path: str, place_raw: str) -> None:
+    text = (place_raw or "").strip()
+    if not text:
+        return
+    from .places import resolve_place
+    from .places_flags_auto import auto_clear_promote_if_untouched_and_idle
+
+    ref = resolve_place(db_path, text)
+    if ref.id is not None:
+        auto_clear_promote_if_untouched_and_idle(db_path, int(ref.id))
+
+
 def set_job_feedback(db_path: str, job_id: int, signal: str) -> bool:
     normalized = (signal or "").strip().lower()
     if normalized not in {"relevant", "not relevant"}:
@@ -50,12 +82,13 @@ def set_job_feedback(db_path: str, job_id: int, signal: str) -> bool:
     relevant = 1 if normalized == "relevant" else 0
     now = datetime.now(timezone.utc).isoformat()
     company_raw = ""
+    place_raw = ""
 
     conn = _connect(db_path)
     try:
         cur = conn.cursor()
         if normalized == "not relevant":
-            company_raw = _job_company_raw(cur, job_id)
+            company_raw, place_raw = _job_company_and_place_raw(cur, job_id)
             # Leaving applied clears soft-hide; non-applied soft-hide is kept.
             cur.execute(
                 f"""
@@ -94,6 +127,7 @@ def set_job_feedback(db_path: str, job_id: int, signal: str) -> bool:
         conn.close()
     if ok and normalized == "not relevant":
         _auto_clear_promote_for_company_raw(db_path, company_raw)
+        _auto_clear_promote_for_place_raw(db_path, place_raw)
     return ok
 
 
@@ -101,11 +135,12 @@ def set_job_viewed(db_path: str, job_id: int, viewed: bool) -> bool:
     now = datetime.now(timezone.utc).isoformat()
     viewed_int = 1 if viewed else 0
     company_raw = ""
+    place_raw = ""
     conn = _connect(db_path)
     try:
         cur = conn.cursor()
         if viewed_int == 0:
-            company_raw = _job_company_raw(cur, job_id)
+            company_raw, place_raw = _job_company_and_place_raw(cur, job_id)
             # Leaving applied clears soft-hide; non-applied soft-hide is kept.
             cur.execute(
                 f"""
@@ -127,6 +162,7 @@ def set_job_viewed(db_path: str, job_id: int, viewed: bool) -> bool:
         conn.close()
     if ok and viewed_int == 0:
         _auto_clear_promote_for_company_raw(db_path, company_raw)
+        _auto_clear_promote_for_place_raw(db_path, place_raw)
     return ok
 
 
@@ -134,10 +170,11 @@ def set_job_applied(db_path: str, job_id: int, applied: bool) -> bool:
     now = datetime.now(timezone.utc).isoformat()
     applied_int = 1 if applied else 0
     company_raw = ""
+    place_raw = ""
     conn = _connect(db_path)
     try:
         cur = conn.cursor()
-        company_raw = _job_company_raw(cur, job_id)
+        company_raw, place_raw = _job_company_and_place_raw(cur, job_id)
         if applied_int == 1:
             cur.execute(
                 """
@@ -165,8 +202,10 @@ def set_job_applied(db_path: str, job_id: int, applied: bool) -> bool:
     if ok:
         if applied_int == 1:
             _auto_promote_for_company_raw(db_path, company_raw)
+            _auto_promote_for_place_raw(db_path, place_raw)
         else:
             _auto_clear_promote_for_company_raw(db_path, company_raw)
+            _auto_clear_promote_for_place_raw(db_path, place_raw)
     return ok
 
 
@@ -191,11 +230,12 @@ def set_job_on_interview(db_path: str, job_id: int, on_interview: bool) -> bool:
     now = datetime.now(timezone.utc).isoformat()
     on_interview_int = 1 if on_interview else 0
     company_raw = ""
+    place_raw = ""
     conn = _connect(db_path)
     try:
         cur = conn.cursor()
         if on_interview_int == 1:
-            company_raw = _job_company_raw(cur, job_id)
+            company_raw, place_raw = _job_company_and_place_raw(cur, job_id)
             cur.execute(
                 """
                 UPDATE jobs
@@ -215,6 +255,7 @@ def set_job_on_interview(db_path: str, job_id: int, on_interview: bool) -> bool:
         conn.close()
     if ok and on_interview_int == 1:
         _auto_promote_for_company_raw(db_path, company_raw)
+        _auto_promote_for_place_raw(db_path, place_raw)
     return ok
 
 

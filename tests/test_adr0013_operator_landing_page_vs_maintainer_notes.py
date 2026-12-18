@@ -65,6 +65,7 @@ Tabs and toolbar. One sentence: triage is Relevant / Not relevant.
 One sentence: apply is Applied / Interview / Stopped.
 One sentence: skills is the Skills tab.
 One sentence: companies is the Companies tab.
+One sentence: places is the Places tab.
 
 Options: `--max-input-chars`, `--quiet-model`.
 Profile LIMIT `L` caps non-hidden R/NR cards (list-size internals).
@@ -212,6 +213,28 @@ def _has_dashboard_route(text: str) -> bool:
     return bool(re.search(r"dashboard\.md", text))
 
 
+def _has_companies_dashboard_sentence(text: str) -> bool:
+    """One-sentence / tab inventory naming Companies (not a bare substring)."""
+    return bool(
+        re.search(
+            r"(?i)\bcompanies\b.{0,120}\btab\b|\btab\b.{0,120}\bcompanies\b"
+            r"|\bcompanies\b.{0,80}\bcatalog\b|\bcatalog\b.{0,80}\bcompanies\b",
+            text,
+        )
+    )
+
+
+def _has_places_dashboard_sentence(text: str) -> bool:
+    """One-sentence / tab inventory naming Places (word Places, not bare 'place')."""
+    return bool(
+        re.search(
+            r"(?i)\bplaces\b.{0,120}\btab\b|\btab\b.{0,120}\bplaces\b"
+            r"|\bplaces\b.{0,80}\bcatalog\b|\bcatalog\b.{0,80}\bplaces\b",
+            text,
+        )
+    )
+
+
 def _has_dashboard_one_screen(text: str) -> bool:
     lower = text.lower()
     named = (
@@ -220,7 +243,8 @@ def _has_dashboard_one_screen(text: str) -> bool:
         and ("triage" in lower or "relevant" in lower)
         and ("apply" in lower or "applied" in lower)
         and "skill" in lower
-        and "compan" in lower
+        and _has_companies_dashboard_sentence(text)
+        and _has_places_dashboard_sentence(text)
     )
     return named and _has_dashboard_route(text)
 
@@ -475,7 +499,7 @@ class Adr0013S3DashboardOneScreenTest(unittest.TestCase):
         """ADR-0013 S3 Success: one dashboard screen; internals stay in notes.
 
         Then: landing page names the tabs and toolbars and gives one sentence each
-        for triage, apply, skills, and companies, and includes a route to the
+        for triage, apply, skills, companies, and places, and includes a route to the
         dashboard notes; it does not explain score-badge arithmetic, list-size
         internals, the merge dialog, or promote/avoid rules.
         """
@@ -500,10 +524,19 @@ class Adr0013S3DashboardOneScreenTest(unittest.TestCase):
             msg="ADR-0013 S3 Success: one sentence for apply",
         )
         self.assertIn("skill", lower, msg="ADR-0013 S3 Success: one sentence for skills")
-        self.assertIn(
-            "compan",
-            lower,
-            msg="ADR-0013 S3 Success: one sentence for companies",
+        self.assertTrue(
+            _has_companies_dashboard_sentence(text),
+            msg=(
+                "ADR-0013 S3 Success: one sentence for companies "
+                "(Companies named with tab/catalog inventory)"
+            ),
+        )
+        self.assertTrue(
+            _has_places_dashboard_sentence(text),
+            msg=(
+                "ADR-0013 S3 Success: one sentence for places "
+                "(Places named with tab/catalog inventory; not bare 'place')"
+            ),
         )
         self.assertTrue(
             _has_dashboard_route(text),
