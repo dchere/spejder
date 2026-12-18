@@ -56,6 +56,24 @@ def browser_profile_dir() -> str:
     return resolve_user_path(SOD_BROWSER_PROFILE_DIRNAME)
 
 
+def controlled_browser_tools_ready() -> bool:
+    """True when optional SoD controlled-browser tools are available (detect only).
+
+    Never launches a browser. Ready when Playwright is importable or a
+    Chrome/Chromium binary is on PATH / known locations — the same choices
+    ``open_browser_login`` uses. Missing tools are SoD-only optional; callers
+    warn and skip this portal rather than hard-requiring Playwright for every
+    Spejder install.
+    """
+    try:
+        import playwright.sync_api  # noqa: F401
+    except ImportError:
+        pass
+    else:
+        return True
+    return bool(_chrome_candidates())
+
+
 class MembershipSessionRejected(RuntimeError):
     """Board page content shows the membership login wall (not past the wall)."""
 

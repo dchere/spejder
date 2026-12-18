@@ -1,12 +1,14 @@
 """ADR-0016 use-case tests: State of Denmark membership portal.
 
 Integration / scenario tests only. Production seams expected via portal sync
-(Profile checkbox gate, shared portal → ingest, browser page-content listing +
-detail after the membership wall, membership open/wait/persist). Missing seams
-fail as AssertionError (not collection / import errors).
+(Profile checkbox gate, extended controlled-browser prerequisite gate, shared
+portal → ingest, browser page-content listing + detail after the membership
+wall, membership open/wait/persist). Missing seams fail as AssertionError
+(not collection / import errors).
 
-Hermetic auth: S3/S4 inject controllable open/wait/persist fakes — no real
-HubSpot passwords or network login.
+Hermetic auth: S3/S4/S5 inject controllable open/wait/persist fakes and fake
+missing/ready browser-tool prerequisites — no real HubSpot passwords, network
+login, or real Playwright/browser for the missing-tools failure path.
 """
 
 from __future__ import annotations
@@ -14,10 +16,12 @@ from __future__ import annotations
 import importlib
 import inspect
 import os
+import re
 import tempfile
 import unittest
+from contextlib import contextmanager
 from dataclasses import replace
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 from unittest.mock import patch
 from spejder.config import AppConfig
 from spejder.db import ensure_db, upsert_job
@@ -49,9 +53,13 @@ WIDEST_DEFAULT_FILTERS = {
 }
 
 THEN_S1_SUCCESS = (
-    "Sync runs fetch/ingest for that portal (it is not skipped as disabled)"
+    "Sync does not skip this portal as disabled; it enters this portal's "
+    "sync path (including the extended-prerequisite check)"
 )
-THEN_S1_FAILURE = "That portal is neither fetched nor ingested"
+THEN_S1_FAILURE = (
+    "That portal is neither fetched nor ingested; Spejder does not run "
+    "the extended-prerequisite check for this portal"
+)
 THEN_S2_SUCCESS = (
     "Listing and detail are read from the controlled browser's page content "
     "(not cookie→HTTP); fetch uses the maximum-wide / cleared-filters search, "
@@ -114,12 +122,45 @@ THEN_S4_FAILURE = (
     "Report/dashboard shows a clear failure status for this portal login, "
     "not an in-progress login wait status"
 )
+THEN_S5_SUCCESS = (
+    "Spejder does not emit the missing-tools warning and does not skip "
+    "this portal for missing tools; it opens controlled-browser membership "
+    "login (S3 path)"
+)
+THEN_S5_FAILURE = (
+    "Warning visible in the report/dashboard (not only a log line) that "
+    "this portal's optional controlled-browser tools are missing and the "
+    "operator can install them or turn the State of Denmark checkbox off; "
+    "this portal is skipped for this run only; the login window is not "
+    "opened; the rest of sync continues"
+)
 
 # ADR-0016 S4 / S3 login status product language (report/dashboard).
 LOGIN_SUB_STAGES = (
     "opening login",
     "waiting for login",
     "harvesting session",
+)
+
+# Extended SoD-only controlled-browser prerequisite check (ADR-0016 S5 / S1).
+_SOD_BROWSER_TOOLS_READY_NAMES = (
+    "controlled_browser_tools_ready",
+    "sod_controlled_browser_tools_ready",
+    "sod_browser_tools_ready",
+)
+
+_MISSING_BROWSER_TOOLS_WARNING_RE = re.compile(
+    r"(?:optional\s+)?(?:controlled[-\s]?browser\s+)?tools?\s+are\s+missing|"
+    r"missing\s+(?:optional\s+)?(?:controlled[-\s]?browser\s+)?tools?|"
+    r"controlled[-\s]?browser\s+tools?\s+missing|"
+    r"install\s+(?:playwright|optional\s+(?:browser\s+)?tools?)",
+    re.IGNORECASE,
+)
+_MISSING_TOOLS_OPERATOR_CHOICE_RE = re.compile(
+    r"(?:install|turn\s+(?:the\s+)?(?:state\s+of\s+denmark\s+)?checkbox\s+off|"
+    r"disable\s+(?:the\s+)?(?:state\s+of\s+denmark|sod)|"
+    r"turn\s+.+?\s+off\s+in\s+profile)",
+    re.IGNORECASE,
 )
 
 
@@ -140,6 +181,55 @@ def _sod_parser():
         raise AssertionError(
             "ADR-0016: missing spejder.parsers.state_of_denmark_portal"
         ) from exc
+
+
+def _find_sod_browser_tools_ready() -> tuple[Any, str, Callable[..., bool]] | None:
+    """Locate the SoD-only extended controlled-browser prerequisite check."""
+    for mod in (_portal_sync(), _sod_parser()):
+        for name in _SOD_BROWSER_TOOLS_READY_NAMES:
+            fn = getattr(mod, name, None)
+            if callable(fn):
+                return mod, name, fn
+    return None
+
+
+def _require_sod_browser_tools_ready(
+    *, adr_label: str, then: str
+) -> tuple[Any, str, Callable[..., bool]]:
+    found = _find_sod_browser_tools_ready()
+    if found is None:
+        raise AssertionError(
+            f"{adr_label}: {then} — Spejder must expose an SoD-only extended "
+            "prerequisite check for optional controlled-browser tools "
+            f"(one of {_SOD_BROWSER_TOOLS_READY_NAMES})"
+        )
+    return found
+
+
+@contextmanager
+def _sod_browser_tools_ready_override(
+    ready: bool,
+) -> Iterator[tuple[Any, str] | None]:
+    """Inject ready/missing controlled-browser prereqs without a real browser."""
+    found = _find_sod_browser_tools_ready()
+    if found is None:
+        yield None
+        return
+    mod, name, _fn = found
+    with patch.object(mod, name, return_value=ready) as _mock:
+        yield mod, name
+
+
+def _is_missing_browser_tools_warning(text: Any) -> bool:
+    """True for the report/dashboard missing optional browser-tools warning."""
+    raw = str(text or "").strip()
+    if not raw:
+        return False
+    if not _MISSING_BROWSER_TOOLS_WARNING_RE.search(raw):
+        return False
+    if not _MISSING_TOOLS_OPERATOR_CHOICE_RE.search(raw):
+        return False
+    return True
 
 
 def _normalize_status(text: Any) -> str:
@@ -669,8 +759,18 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
         self.profile_path = os.path.join(self._tmpdir.name, "profile.json")
         with open(self.profile_path, "w", encoding="utf-8") as handle:
             handle.write("{}")
+        # S2–S4 Given: extended prerequisites ready whenever the seam exists.
+        self._prereq_ready_patcher = None
+        found = _find_sod_browser_tools_ready()
+        if found is not None:
+            mod, name, _fn = found
+            self._prereq_ready_patcher = patch.object(mod, name, return_value=True)
+            self._prereq_ready_patcher.start()
 
     def tearDown(self) -> None:
+        if self._prereq_ready_patcher is not None:
+            self._prereq_ready_patcher.stop()
+            self._prereq_ready_patcher = None
         self._tmpdir.cleanup()
 
     def _gui_context(
@@ -701,22 +801,31 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
         board: _FakeSodBoard | None = None,
         unattended: bool = False,
         session_rejected: bool = False,
+        browser_tools_ready: bool = True,
+        on_status_message: Callable[[str], None] | None = None,
+        on_status: Callable[[str], None] | None = None,
     ) -> dict[str, object]:
         sync_fn = _require_sod_sync(adr_label=adr_label, then=then)
         board = board or _FakeSodBoard()
         auth = auth or _FakeMembershipAuth()
         if session is None and not session_rejected:
             session = _past_wall_browser_session()
-        return sync_fn(
-            self.db_path,
-            enabled=enabled,
-            session=session,
-            session_rejected=session_rejected,
-            membership_auth=auth,
-            fetch_listings=board.fetch_listings,
-            enrich_detail=board.enrich_detail,
-            unattended=unattended,
-        )
+        call_kw: dict[str, Any] = {
+            "enabled": enabled,
+            "session": session,
+            "session_rejected": session_rejected,
+            "membership_auth": auth,
+            "fetch_listings": board.fetch_listings,
+            "enrich_detail": board.enrich_detail,
+            "unattended": unattended,
+        }
+        if on_status_message is not None:
+            call_kw["on_status_message"] = on_status_message
+        if on_status is not None:
+            call_kw["on_status"] = on_status
+        # S2–S4 Given: extended prerequisites ready (inject when the seam exists).
+        with _sod_browser_tools_ready_override(browser_tools_ready):
+            return sync_fn(self.db_path, **call_kw)
 
     def _assert_gui_passes_enabled(
         self,
@@ -762,11 +871,14 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
         then: str,
         auth: _FakeMembershipAuth,
         board: _FakeSodBoard | None = None,
+        browser_tools_ready: bool = True,
     ) -> tuple[list[tuple[str, str]], dict[str, object]]:
         """Drive GUI sync through SoD login with injectable auth/board.
 
         Forwards ``on_status_message`` / ``on_status`` from GUI into the sync
         seam when present so mid-wait report/dashboard stages can surface.
+        Extended prerequisites default ready (S3/S4 Given); S5 Failure passes
+        ``browser_tools_ready=False``.
         """
         sync_fn = _require_sod_sync(adr_label=adr_label, then=then)
         board = board or _FakeSodBoard()
@@ -788,7 +900,8 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             for key in ("on_status_message", "on_status"):
                 if key in kwargs:
                     call_kw[key] = kwargs[key]
-            stats = sync_fn(self.db_path, **call_kw)
+            with _sod_browser_tools_ready_override(browser_tools_ready):
+                stats = sync_fn(self.db_path, **call_kw)
             captured["stats"] = stats
             return stats
 
@@ -811,22 +924,39 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
 
     # --- S1 -----------------------------------------------------------------
 
-    def test_s1_success_checkbox_on_runs_fetch_ingest(self) -> None:
-        """ADR-0016 S1 Success: Sync runs fetch/ingest for that portal
-        (it is not skipped as disabled).
+    def test_s1_success_checkbox_on_enters_path_including_prereq_check(
+        self,
+    ) -> None:
+        """ADR-0016 S1 Success: Sync does not skip this portal as disabled;
+        it enters this portal's sync path (including the extended-prerequisite
+        check).
         """
         adr = "ADR-0016 S1 Success"
         then = THEN_S1_SUCCESS
         board = _FakeSodBoard(listings=[_listing_entry()])
+        mod, name, _fn = _require_sod_browser_tools_ready(adr_label=adr, then=then)
+        sync_fn = _require_sod_sync(adr_label=adr, then=then)
+        auth = _FakeMembershipAuth()
 
-        stats = self._run_sod_sync(
-            adr_label=adr,
-            then=then,
-            enabled=True,
-            board=board,
-        )
+        with patch.object(mod, name, return_value=True) as mock_prereq:
+            stats = sync_fn(
+                self.db_path,
+                enabled=True,
+                session=_past_wall_browser_session(),
+                membership_auth=auth,
+                fetch_listings=board.fetch_listings,
+                enrich_detail=board.enrich_detail,
+            )
 
         self.assertFalse(bool(stats.get("skipped_disabled")), msg=f"{adr}: {then}")
+        self.assertGreaterEqual(
+            mock_prereq.call_count,
+            1,
+            msg=(
+                f"{adr}: {then} — checkbox on must enter this portal's sync "
+                "path including the extended-prerequisite check"
+            ),
+        )
         self.assertGreaterEqual(len(board.fetch_calls), 1, msg=f"{adr}: {then}")
         self.assertGreaterEqual(
             int(stats.get("inserted_new", 0) or 0), 1, msg=f"{adr}: {then}"
@@ -838,21 +968,28 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             sod_enabled=True, adr_label=adr, then=then
         )
 
-    def test_s1_failure_checkbox_off_neither_fetched_nor_ingested(self) -> None:
+    def test_s1_failure_checkbox_off_no_fetch_no_prereq_check(self) -> None:
         """ADR-0016 S1 Failure that matters: That portal is neither fetched
-        nor ingested.
+        nor ingested; Spejder does not run the extended-prerequisite check
+        for this portal.
         """
         adr = "ADR-0016 S1 Failure that matters"
         then = THEN_S1_FAILURE
         board = _FakeSodBoard(listings=[_listing_entry()])
         before = _count_jobs(self.db_path)
+        mod, name, _fn = _require_sod_browser_tools_ready(adr_label=adr, then=then)
+        sync_fn = _require_sod_sync(adr_label=adr, then=then)
+        auth = _FakeMembershipAuth()
 
-        stats = self._run_sod_sync(
-            adr_label=adr,
-            then=then,
-            enabled=False,
-            board=board,
-        )
+        with patch.object(mod, name, return_value=True) as mock_prereq:
+            stats = sync_fn(
+                self.db_path,
+                enabled=False,
+                session=_past_wall_browser_session(),
+                membership_auth=auth,
+                fetch_listings=board.fetch_listings,
+                enrich_detail=board.enrich_detail,
+            )
 
         self.assertTrue(bool(stats.get("skipped_disabled")), msg=f"{adr}: {then}")
         self.assertEqual(board.fetch_calls, [], msg=f"{adr}: {then}")
@@ -862,6 +999,14 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
         self.assertEqual(_count_jobs(self.db_path), before, msg=f"{adr}: {then}")
         self.assertIsNone(
             _fetch_job(self.db_path, SOD_LISTING_LINK), msg=f"{adr}: {then}"
+        )
+        self.assertEqual(
+            mock_prereq.call_count,
+            0,
+            msg=(
+                f"{adr}: {then} — checkbox off must not run the "
+                "extended-prerequisite check for this portal"
+            ),
         )
         self._assert_gui_passes_enabled(
             sod_enabled=False, adr_label=adr, then=then
@@ -1847,6 +1992,190 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             msg=(
                 f"{adr}: {then} — must not remain an in-progress login wait "
                 f"status (got {final_login_status!r})"
+            ),
+        )
+
+    # --- S5 -----------------------------------------------------------------
+
+    def test_s5_success_prereqs_ready_opens_membership_login_no_missing_tools_skip(
+        self,
+    ) -> None:
+        """ADR-0016 S5 Success: Spejder does not emit the missing-tools
+        warning and does not skip this portal for missing tools; it opens
+        controlled-browser membership login (S3 path).
+        """
+        adr = "ADR-0016 S5 Success"
+        then = THEN_S5_SUCCESS
+        _require_sod_browser_tools_ready(adr_label=adr, then=then)
+        auth = _FakeMembershipAuth(complete_login=False)
+        board = _FakeSodBoard(listings=[_listing_entry()])
+        status_messages: list[str] = []
+
+        stats = self._run_sod_sync(
+            adr_label=adr,
+            then=then,
+            enabled=True,
+            session=None,
+            session_rejected=True,
+            auth=auth,
+            board=board,
+            browser_tools_ready=True,
+            on_status_message=status_messages.append,
+        )
+
+        missing_tool_warnings = [
+            text
+            for text in status_messages
+            if _is_missing_browser_tools_warning(text)
+        ]
+        self.assertEqual(
+            missing_tool_warnings,
+            [],
+            msg=(
+                f"{adr}: {then} — must not emit the missing-tools warning "
+                f"when extended prerequisites are ready "
+                f"(got statuses={status_messages!r})"
+            ),
+        )
+        self.assertFalse(
+            bool(stats.get("skipped_disabled")),
+            msg=f"{adr}: {then}",
+        )
+        self.assertFalse(
+            bool(
+                stats.get("skipped_missing_tools")
+                or stats.get("skipped_missing_browser_tools")
+                or stats.get("skipped_sod_browser_tools")
+            ),
+            msg=(
+                f"{adr}: {then} — must not skip this portal for missing "
+                "tools when prerequisites are ready"
+            ),
+        )
+        self.assertGreaterEqual(
+            len(auth.open_calls),
+            1,
+            msg=(
+                f"{adr}: {then} — must open controlled-browser membership "
+                "login (S3 path) when prerequisites are ready and the wall "
+                "is not yet cleared"
+            ),
+        )
+
+    def test_s5_failure_missing_prereqs_warns_skips_no_login_rest_continues(
+        self,
+    ) -> None:
+        """ADR-0016 S5 Failure that matters: Warning visible in the
+        report/dashboard that optional controlled-browser tools are missing
+        and the operator can install them or turn the State of Denmark
+        checkbox off; this portal is skipped for this run only; the login
+        window is not opened; the rest of sync continues.
+        """
+        adr = "ADR-0016 S5 Failure that matters"
+        then = THEN_S5_FAILURE
+        _require_sod_browser_tools_ready(adr_label=adr, then=then)
+        auth = _FakeMembershipAuth(complete_login=True)
+        board = _FakeSodBoard(listings=[_listing_entry()])
+        before = _count_jobs(self.db_path)
+        sync_fn = _require_sod_sync(adr_label=adr, then=then)
+        stage_messages: list[tuple[str, str]] = []
+        captured: dict[str, Any] = {}
+        sod_returned = {"done": False}
+
+        def _drive_gui_sod(*_a: Any, **kwargs: Any) -> dict[str, object]:
+            if not bool(kwargs.get("enabled", True)):
+                return {**_ITDAY_IDLE, "skipped_disabled": True}
+            call_kw: dict[str, Any] = {
+                "enabled": True,
+                "session": None,
+                "session_rejected": True,
+                "membership_auth": auth,
+                "fetch_listings": board.fetch_listings,
+                "enrich_detail": board.enrich_detail,
+                "unattended": bool(kwargs.get("unattended", False)),
+            }
+            for key in ("on_status_message", "on_status"):
+                if key in kwargs:
+                    call_kw[key] = kwargs[key]
+            with _sod_browser_tools_ready_override(False):
+                result = sync_fn(self.db_path, **call_kw)
+            sod_returned["done"] = True
+            captured["stats"] = result
+            return result
+
+        context = replace(
+            self._gui_context(sod_enabled=True, adr_label=adr, then=then),
+            on_stage=lambda sid, msg: stage_messages.append((sid, msg)),
+        )
+        with patch(
+            "spejder.workflows.gui_sync.sync_itday_portal",
+            return_value=dict(_ITDAY_IDLE),
+        ), patch(
+            "spejder.workflows.gui_sync.get_jobs_for_description_triage",
+            return_value=[],
+        ), patch(
+            "spejder.workflows.gui_sync.sync_state_of_denmark_portal",
+            side_effect=_drive_gui_sod,
+        ):
+            sync_result = run_inbox_sync(context)
+
+        stats = dict(captured.get("stats") or {})
+        status_texts = _report_dashboard_status_texts(stage_messages)
+        warnings = [
+            text for text in status_texts if _is_missing_browser_tools_warning(text)
+        ]
+        self.assertTrue(
+            warnings,
+            msg=(
+                f"{adr}: {then} — report/dashboard must show a warning that "
+                "optional controlled-browser tools are missing and the "
+                "operator can install them or turn the State of Denmark "
+                f"checkbox off (got statuses={status_texts!r})"
+            ),
+        )
+        self.assertEqual(
+            auth.open_calls,
+            [],
+            msg=(
+                f"{adr}: {then} — the login window must not be opened when "
+                "extended prerequisites are missing"
+            ),
+        )
+        self.assertEqual(
+            board.fetch_calls,
+            [],
+            msg=f"{adr}: {then} — this portal is skipped for this run only",
+        )
+        self.assertEqual(
+            int(stats.get("inserted_new", 0) or 0),
+            0,
+            msg=f"{adr}: {then}",
+        )
+        self.assertEqual(
+            _count_jobs(self.db_path),
+            before,
+            msg=f"{adr}: {then}",
+        )
+        self.assertFalse(
+            bool(stats.get("skipped_disabled")),
+            msg=(
+                f"{adr}: {then} — checkbox is on; skip is for missing tools, "
+                "not skipped_disabled"
+            ),
+        )
+        # Post-SoD only (IT-DAY runs before SoD and cannot prove this Then):
+        # empty-inbox GUI completes past SoD with status/stage "skipped".
+        self.assertTrue(
+            sod_returned["done"]
+            and getattr(sync_result, "status", None) == "skipped"
+            and any(stage_id == "skipped" for stage_id, _msg in stage_messages),
+            msg=(
+                f"{adr}: {then} — the rest of sync continues after the SoD "
+                "missing-tools path (empty-inbox run must complete past SoD; "
+                "a hard-stop after SoD must fail). "
+                f"sod_returned={sod_returned['done']!r}, "
+                f"sync_status={getattr(sync_result, 'status', None)!r}, "
+                f"stages={stage_messages!r}"
             ),
         )
 

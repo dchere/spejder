@@ -13,6 +13,7 @@ from spejder.parsers.state_of_denmark_portal import (
     MembershipSessionRejected,
     browser_profile_dir,
     clear_persisted_session,
+    controlled_browser_tools_ready,
     default_membership_auth,
     load_persisted_session,
     session_has_live_page_content,
@@ -132,6 +133,11 @@ _SOD_LOGIN_STAGE_WAITING = "waiting for login"
 _SOD_LOGIN_STAGE_HARVESTING = "harvesting session"
 _SOD_LOGIN_FAILURE_STATUS = (
     "State of Denmark login failed: membership wall not cleared after wait"
+)
+# ADR-0016 S5: missing optional SoD controlled-browser tools (report/dashboard).
+_SOD_MISSING_BROWSER_TOOLS_WARNING = (
+    "State of Denmark: optional controlled-browser tools are missing — "
+    "install them or turn the State of Denmark checkbox off"
 )
 
 
@@ -269,18 +275,22 @@ def sync_state_of_denmark_portal(
     `fetch_listings`, `enrich_detail`, `unattended`, `on_status_message`,
     `on_status`) support hermetic tests and report/dashboard stages.
     When omitted, parser defaults are used (local session file, 15‑minute
-    login wait, board listing/detail fetch). When disabled, skip fetch/ingest.
-    When the session is missing or rejected, membership auth opens a real
-    browser login, waits for a usable session, and persists it when obtained
-    (attended and unattended alike — never a quiet no-login skip). Disk
-    session JSON is a reopen aid only: Spejder reopens the durable profile
-    (``reopen_for_board_fetch``) before product fetch, or re-enters login —
-    flag/cookie-only JSON is never treated as a live page-content session.
-    Listing fetch ``RuntimeError`` and login ``RuntimeError`` (e.g. no
-    controlled browser / harvest-permission failure) return idle + ``error``
-    (IT-DAY parity; do not abort the sync pipeline) and surface the failure
-    via ``on_status_message`` / ``on_status`` when provided. Auth failure
-    (login wall) clears the bad session and re-enters open → wait →
+    login wait, board listing/detail fetch). When disabled, skip fetch/ingest
+    (no extended-prerequisite check).
+    When enabled, check ``controlled_browser_tools_ready`` before login/reopen;
+    if missing → report/dashboard warning (install or turn SoD off), return
+    idle + ``skipped_missing_tools`` (not ``skipped_disabled``), no login
+    window. When the session is missing or rejected, membership auth opens a
+    real browser login, waits for a usable session, and persists it when
+    obtained (attended and unattended alike — never a quiet no-login skip).
+    Disk session JSON is a reopen aid only: Spejder reopens the durable
+    profile (``reopen_for_board_fetch``) before product fetch, or re-enters
+    login — flag/cookie-only JSON is never treated as a live page-content
+    session. Listing fetch ``RuntimeError`` and login ``RuntimeError`` (e.g.
+    no controlled browser / harvest-permission failure) return idle +
+    ``error`` (IT-DAY parity; do not abort the sync pipeline) and surface the
+    failure via ``on_status_message`` / ``on_status`` when provided. Auth
+    failure (login wall) clears the bad session and re-enters open → wait →
     persist once. Fetch that cannot load board page content also clears
     unusable reopen state so the next sync is not stuck.
     """
@@ -289,6 +299,19 @@ def sync_state_of_denmark_portal(
         return {
             **_PORTAL_IDLE,
             "skipped_disabled": True,
+        }
+
+    # Extended SoD-only prereq gate (ADR-0016 S5): before login / reopen.
+    if not controlled_browser_tools_ready():
+        print(_SOD_MISSING_BROWSER_TOOLS_WARNING)
+        _sod_emit_status(
+            _SOD_MISSING_BROWSER_TOOLS_WARNING,
+            on_status_message=on_status_message,
+            on_status=on_status,
+        )
+        return {
+            **_PORTAL_IDLE,
+            "skipped_missing_tools": True,
         }
 
     if membership_auth is None:
