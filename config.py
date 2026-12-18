@@ -1,6 +1,6 @@
 """Configuration loader."""
-import os
 import json
+import os
 from typing import Optional
 
 from pydantic import BaseModel, Field, model_validator
@@ -32,7 +32,7 @@ class AppConfig(BaseModel):
     min_score: float = 2.0
     learned_include_keywords: list[str] = Field(default_factory=list)
     learned_exclude_keywords: list[str] = Field(default_factory=list)
-    
+
     default_inbox: str = "./inbox"
     default_db: str = "./jobs.db"
     default_report_dir: str = "./outbox"
@@ -48,16 +48,16 @@ class AppConfig(BaseModel):
     language_checker_model_path: str = ""
     language_checker_threshold: float = 0.8
     language_checker_min_letters: int = 4
-    
+
     max_input_chars: int = 24000
     n_ctx: int = 8192
-    
+
     server_host: str = "127.0.0.1"
     server_port: int = 8765
-    
+
     report_max_relevant_positions: int = 7
     report_max_not_relevant_positions: int = 42
-    
+
     skill_learning_max_positions: int = 180
     skill_learning_min_occurrences: int = 3
     skill_learning_max_new_patterns: int = 20
@@ -118,20 +118,20 @@ class AppConfig(BaseModel):
         return self
 
     @classmethod
-    def load(cls, profile_path: str = None) -> "AppConfig":
+    def load(cls, profile_path: Optional[str] = None) -> "AppConfig":
         if profile_path is None:
             profile_path = _default_profile_file_path()
-            
+
         data = {}
         if os.path.exists(profile_path):
             try:
-                with open(profile_path, "r", encoding="utf-8") as f:
+                with open(profile_path, encoding="utf-8") as f:
                     loaded = json.load(f)
                 if isinstance(loaded, dict):
                     data = loaded
             except (OSError, json.JSONDecodeError, ValueError, TypeError):
                 pass
-                
+
         # Backward compatibility for report_max_positions
         if "report_max_positions" in data and "report_max_relevant_positions" not in data:
             data["report_max_relevant_positions"] = data["report_max_positions"]
@@ -142,13 +142,37 @@ class AppConfig(BaseModel):
 
         return cls(**data)
 
-    def save(self, profile_path: str = None) -> None:
+    def save(self, profile_path: Optional[str] = None) -> None:
         if profile_path is None:
             profile_path = _default_profile_file_path()
+        # First on-disk write: full package seed + this action's intentional
+        # overlays (ADR-0017). Missing-path load alone must not create a file.
+        if not os.path.exists(profile_path):
+            payload = _first_write_payload(self)
+        else:
+            payload = self.model_dump()
         with open(profile_path, "w", encoding="utf-8") as f:
-            json.dump(self.model_dump(), f, indent=2, ensure_ascii=False)
+            json.dump(payload, f, indent=2, ensure_ascii=False)
 
 _skill_list_key = _normalize_skill_name_key
+
+
+def _first_write_payload(config: "AppConfig") -> dict:
+    """Build first on-disk profile: full package seed, then intentional overlays.
+
+    Intentional overlays are keys whose current value differs from code field
+    defaults (what a missing-path load alone would produce). Keys that still
+    match field defaults keep the seed value so a thin defaults-only first
+    file is never written (ADR-0017).
+    """
+    seed_path = _default_profile_file_path()
+    base = AppConfig.load(seed_path).model_dump()
+    current = config.model_dump()
+    defaults = AppConfig().model_dump()
+    for key, value in current.items():
+        if key not in defaults or value != defaults[key]:
+            base[key] = value
+    return base
 
 
 def _drop_legacy_antipattern_fields(data: dict) -> None:
@@ -175,8 +199,8 @@ def _migrate_translation_model_fields(data: dict) -> None:
         data.pop(legacy_path_key, None)
 
 
-def load_profile(profile_path: str = None) -> AppConfig:
+def load_profile(profile_path: Optional[str] = None) -> AppConfig:
     return AppConfig.load(profile_path)
 
-def save_profile(config: AppConfig, profile_path: str = None) -> None:
+def save_profile(config: AppConfig, profile_path: Optional[str] = None) -> None:
     config.save(profile_path)
