@@ -15,6 +15,7 @@ from spejder.parsers.state_of_denmark_portal import (
     clear_persisted_session,
     default_membership_auth,
     load_persisted_session,
+    session_has_live_page_content,
 )
 from spejder.parsers.state_of_denmark_portal import (
     enrich_detail as sod_enrich_detail,
@@ -129,6 +130,46 @@ def _sod_emit_status(
 _SOD_LOGIN_STAGE_OPENING = "opening login"
 _SOD_LOGIN_STAGE_WAITING = "waiting for login"
 _SOD_LOGIN_STAGE_HARVESTING = "harvesting session"
+_SOD_LOGIN_FAILURE_STATUS = (
+    "State of Denmark login failed: membership wall not cleared after wait"
+)
+
+
+def _sod_browser_page_content_session(membership_auth: Any) -> dict[str, Any]:
+    """Past-wall session for browser page-content fetch (no cookie→HTTP)."""
+    builder = getattr(membership_auth, "_browser_content_session", None)
+    if callable(builder):
+        try:
+            built = builder()
+            if isinstance(built, dict) and built.get("browser_page_content"):
+                return built
+        except Exception:
+            pass
+    return {
+        "past_membership_wall": True,
+        "browser_page_content": True,
+    }
+
+
+def _sod_harvest_failure_board_usable(membership_auth: Any, error_text: str) -> bool:
+    """True when cookie harvest failed but board content can still be read."""
+    low = (error_text or "").lower()
+    if "harvest" not in low and "permission" not in low:
+        return False
+    if bool(getattr(membership_auth, "past_wall_with_board_content", False)):
+        return True
+    # Product auth may expose a past-wall page URL after a blocked harvest.
+    for attr in ("_playwright_page_url", "_chrome_cdp_page_url"):
+        reader = getattr(membership_auth, attr, None)
+        if not callable(reader):
+            continue
+        try:
+            url = str(reader() or "")
+        except Exception:
+            continue
+        if url and "/_hcms/mem/login" not in url.lower():
+            return True
+    return False
 
 
 def _sod_login(
@@ -175,7 +216,12 @@ def _sod_login_contained(
     on_status_message: Callable[[str], None] | None = None,
     on_status: Callable[[str], None] | None = None,
 ) -> tuple[Any, str | None]:
-    """Like ``_sod_login`` but maps ``RuntimeError`` to ``(None, error)``."""
+    """Like ``_sod_login`` but maps ``RuntimeError`` to ``(None, error)``.
+
+    Cookie harvest / permission failure alone does not skip when the browser
+    is past the wall with usable board content (ADR-0016) — continue with a
+    browser page-content session instead.
+    """
     try:
         return (
             _sod_login(
@@ -187,9 +233,14 @@ def _sod_login_contained(
             None,
         )
     except RuntimeError as exc:
-        # Harvest/permission (and other login) failures must be visible on the
-        # report/dashboard — distinct from any in-progress login wait status.
         error_text = str(exc)
+        if _sod_harvest_failure_board_usable(membership_auth, error_text):
+            session = _sod_browser_page_content_session(membership_auth)
+            with contextlib.suppress(Exception):
+                membership_auth.persist_session(session)
+            return session, None
+        # Other login failures must be visible on the report/dashboard —
+        # distinct from any in-progress login wait status.
         _sod_emit_status(
             error_text,
             on_status_message=on_status_message,
@@ -221,13 +272,17 @@ def sync_state_of_denmark_portal(
     login wait, board listing/detail fetch). When disabled, skip fetch/ingest.
     When the session is missing or rejected, membership auth opens a real
     browser login, waits for a usable session, and persists it when obtained
-    (attended and unattended alike — never a quiet no-login skip).
+    (attended and unattended alike — never a quiet no-login skip). Disk
+    session JSON is a reopen aid only: Spejder reopens the durable profile
+    (``reopen_for_board_fetch``) before product fetch, or re-enters login —
+    flag/cookie-only JSON is never treated as a live page-content session.
     Listing fetch ``RuntimeError`` and login ``RuntimeError`` (e.g. no
     controlled browser / harvest-permission failure) return idle + ``error``
     (IT-DAY parity; do not abort the sync pipeline) and surface the failure
     via ``on_status_message`` / ``on_status`` when provided. Auth failure
-    (401 / login wall) clears the bad session and re-enters open → wait →
-    persist once.
+    (login wall) clears the bad session and re-enters open → wait →
+    persist once. Fetch that cannot load board page content also clears
+    unusable reopen state so the next sync is not stuck.
     """
     if not enabled:
         print("State of Denmark portal sync: not enabled in profile")
@@ -245,7 +300,37 @@ def sync_state_of_denmark_portal(
 
     usable_session = session if (session is not None and not session_rejected) else None
     if usable_session is None and not session_rejected:
-        usable_session = load_persisted_session()
+        reopen_aid = load_persisted_session()
+        if reopen_aid is not None:
+            reopen = getattr(membership_auth, "reopen_for_board_fetch", None)
+            if callable(reopen):
+                try:
+                    usable_session = reopen(reopen_aid)
+                except Exception:
+                    clear_persisted_session()
+                    usable_session = None
+            # Reopen aid alone is never fetch-ready.
+            if usable_session is not None and not session_has_live_page_content(
+                usable_session
+            ):
+                usable_session = None
+    elif (
+        usable_session is not None
+        and not session_has_live_page_content(usable_session)
+    ):
+        # Injected flag/cookie-only session: try product reopen when available.
+        # Hermetic FakeMembershipAuth has no reopen_for_board_fetch — keep the
+        # injectable so mocked board fetch still works without a real browser.
+        reopen = getattr(membership_auth, "reopen_for_board_fetch", None)
+        if callable(reopen):
+            try:
+                live = reopen(usable_session)
+                usable_session = (
+                    live if session_has_live_page_content(live) else None
+                )
+            except Exception:
+                clear_persisted_session()
+                usable_session = None
     if usable_session is None:
         usable_session, login_error = _sod_login_contained(
             membership_auth,
@@ -262,8 +347,14 @@ def sync_state_of_denmark_portal(
             }
         if usable_session is None:
             print("State of Denmark portal sync: no usable session after login wait")
+            _sod_emit_status(
+                _SOD_LOGIN_FAILURE_STATUS,
+                on_status_message=on_status_message,
+                on_status=on_status,
+            )
             return {
                 **_PORTAL_IDLE,
+                "error": _SOD_LOGIN_FAILURE_STATUS,
                 "quiet_no_login_failure": False,
             }
 
@@ -286,10 +377,16 @@ def sync_state_of_denmark_portal(
             print(f"State of Denmark portal sync: session rejected ({exc})")
             clear_persisted_session()
             if attempt >= 1:
+                error_text = str(exc)
+                _sod_emit_status(
+                    error_text,
+                    on_status_message=on_status_message,
+                    on_status=on_status,
+                )
                 return {
                     **_PORTAL_IDLE,
                     "quiet_no_login_failure": False,
-                    "error": str(exc),
+                    "error": error_text,
                 }
             usable_session, login_error = _sod_login_contained(
                 membership_auth,
@@ -308,15 +405,31 @@ def sync_state_of_denmark_portal(
                 print(
                     "State of Denmark portal sync: no usable session after re-login wait"
                 )
+                _sod_emit_status(
+                    _SOD_LOGIN_FAILURE_STATUS,
+                    on_status_message=on_status_message,
+                    on_status=on_status,
+                )
                 return {
                     **_PORTAL_IDLE,
+                    "error": _SOD_LOGIN_FAILURE_STATUS,
                     "quiet_no_login_failure": False,
                 }
         except RuntimeError as exc:
-            print(f"State of Denmark portal sync skipped: {exc}")
+            error_text = str(exc)
+            print(f"State of Denmark portal sync skipped: {error_text}")
+            # Sticky reopen aid without a live browser must not poison later syncs.
+            if "cannot load board page content" in error_text.lower():
+                clear_persisted_session()
+            # Clear fetch failure on report/dashboard (wrong page / load).
+            _sod_emit_status(
+                error_text,
+                on_status_message=on_status_message,
+                on_status=on_status,
+            )
             return {
                 **_PORTAL_IDLE,
-                "error": str(exc),
+                "error": error_text,
             }
 
     entries: list[dict] = []

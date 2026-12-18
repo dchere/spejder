@@ -1,17 +1,18 @@
 """ADR-0016 use-case tests: State of Denmark membership portal.
 
 Integration / scenario tests only. Production seams expected via portal sync
-(Profile checkbox gate, shared portal → ingest, listing + detail enrichment,
-membership session + browser-login open/wait/persist). Missing seams fail as
-AssertionError (not collection / import errors).
+(Profile checkbox gate, shared portal → ingest, browser page-content listing +
+detail after the membership wall, membership open/wait/persist). Missing seams
+fail as AssertionError (not collection / import errors).
 
-Hermetic auth: S3 injects controllable open/wait/persist fakes — no real
+Hermetic auth: S3/S4 inject controllable open/wait/persist fakes — no real
 HubSpot passwords or network login.
 """
 
 from __future__ import annotations
 
 import importlib
+import inspect
 import os
 import tempfile
 import unittest
@@ -28,7 +29,7 @@ SOD_SOURCE = "State of Denmark"
 SOD_LISTING_LINK = "https://careers.state-of-denmark.com/jobs/adr0016-one"
 SOD_DETAIL_LINK = "https://careers.state-of-denmark.com/jobs/adr0016-one/detail"
 
-# Operator-confirmed careers URLs (ADR-0016 S3 Success — exact strings).
+# Operator-confirmed careers URLs (ADR-0016 — exact strings).
 SOD_OPERATOR_LOGIN_OPEN_URL = (
     "https://careers.state-of-denmark.com/_hcms/mem/login?redirect_url=/job-search"
 )
@@ -52,50 +53,66 @@ THEN_S1_SUCCESS = (
 )
 THEN_S1_FAILURE = "That portal is neither fetched nor ingested"
 THEN_S2_SUCCESS = (
-    "Fetch uses widest default filters; that position is discovered from the "
-    "listing; available posting/detail enrichment is applied; the new row "
+    "Listing and detail are read from the controlled browser's page content "
+    "(not cookie→HTTP); fetch uses the maximum-wide / cleared-filters search, "
+    "not the personalized default land page; that position is discovered from "
+    "the listing; available posting/detail enrichment is applied; the new row "
     "enters via the same portal → ingest path as other portals"
 )
 THEN_S2_EMPTY = (
-    "No new rows are ingested from this portal on that attempt"
+    "No new rows are ingested from this portal on that attempt; outcome is "
+    "empty, not a fetch failure and not pretend success with invented rows"
 )
 THEN_S2_SECOND = (
     "Those positions are not inserted again as new rows; sync still uses the "
     "shared portal → ingest path"
 )
 THEN_S2_FAILURE = (
+    "Clear failure status for this fetch (visible in the report/dashboard); "
+    "no new rows from invented content; `inserted_new` for this portal is 0 "
+    "with no invented rows"
+)
+THEN_S2_CONFLICT_DETAIL = (
     "That position is still discovered from the listing and continues on the "
     "shared ingest path without that detail enrichment"
 )
+THEN_S2_CONFLICT_HARVEST = (
+    "This portal is not skipped solely because cookies could not be harvested; "
+    "listing/detail still come from the controlled browser's page content "
+    "when usable"
+)
 THEN_S3_SUCCESS = (
     "Real browser login opens using a persistent non-anonymous profile "
-    "(not a throwaway anonymous profile); a usable session is harvested and "
-    "persisted locally; fetch then proceeds with widest filters, listing "
-    "discovery, detail enrichment when available, and shared portal → ingest"
+    "(not a throwaway anonymous profile); after the wall is cleared, listing "
+    "and detail are read from the controlled browser's page content "
+    "(not cookie→HTTP as the successful fetch); fetch then proceeds with "
+    "maximum-wide / cleared-filters search, listing discovery, detail "
+    "enrichment when available, and shared portal → ingest"
 )
 THEN_S3_FAILURE = (
-    "Sync ends that portal login attempt with a harvest/permission failure "
-    "status visible in the report/dashboard (distinct from any in-progress "
-    "login wait status); no usable session is persisted from that failure; "
-    "this portal does not ingest new rows on that attempt"
-)
-THEN_S3_TIMEOUT = (
-    "No usable session is persisted from that wait; this portal does not "
-    "ingest new rows on that attempt"
+    "No successful browser-content fetch for this portal from that wait; "
+    "this portal does not ingest new rows on that attempt; status is a clear "
+    "login failure, not a healthy in-progress wait"
 )
 THEN_S3_UNATTENDED = (
     "Spejder opens real browser login and waits; it does not skip this portal "
     "or finish that portal step as a quiet no-login failure"
 )
+THEN_S3_CONFLICT_HARVEST = (
+    "Spejder does not skip this portal solely because cookies could not be "
+    "harvested; it reads usable board content from the controlled browser "
+    "when available and continues toward S2"
+)
 THEN_S4_SUCCESS = (
     "Report/dashboard shows the current login sub-stage as exactly one of: "
     "opening login, waiting for login, harvesting session (not a single "
     "static opening line for the whole wait). The fetch sub-stage appears "
-    "only after a usable session exists — not during the pre-session login wait"
+    "only after the membership wall is cleared — not during the pre-wall "
+    "login wait"
 )
 THEN_S4_FAILURE = (
-    "Report/dashboard shows a harvest/permission failure status for this "
-    "portal login, not an in-progress login wait status"
+    "Report/dashboard shows a clear failure status for this portal login, "
+    "not an in-progress login wait status"
 )
 
 # ADR-0016 S4 / S3 login status product language (report/dashboard).
@@ -113,6 +130,15 @@ def _portal_sync():
         raise AssertionError(
             "ADR-0016: missing spejder.workflows.portal_sync "
             "(State of Denmark rides the existing portal → ingest path)"
+        ) from exc
+
+
+def _sod_parser():
+    try:
+        return importlib.import_module("spejder.parsers.state_of_denmark_portal")
+    except ImportError as exc:
+        raise AssertionError(
+            "ADR-0016: missing spejder.parsers.state_of_denmark_portal"
         ) from exc
 
 
@@ -146,7 +172,9 @@ def _is_fetch_sub_stage(text: Any) -> bool:
     """True when status looks like board fetch (not login / portal open)."""
     if _login_sub_stage(text) is not None:
         return False
-    if _is_harvest_permission_failure_status(text):
+    if _is_clear_login_failure_status(text):
+        return False
+    if _is_fetch_failure_status(text):
         return False
     if _is_static_opening_only_status(text):
         return False
@@ -168,27 +196,125 @@ def _is_fetch_sub_stage(text: Any) -> bool:
     )
 
 
-def _is_harvest_permission_failure_status(text: Any) -> bool:
-    """True when status is a harvest/permission failure (not login wait)."""
+def _is_fetch_failure_status(text: Any) -> bool:
+    """True when status is a clear board-fetch failure (not login wait)."""
+    if _login_sub_stage(text) is not None:
+        return False
     normalized = _normalize_status(text)
-    has_harvest = "harvest" in normalized
-    has_permission = "permission" in normalized
     has_fail = any(
         word in normalized
         for word in ("fail", "error", "denied", "blocked", "cannot", "unable")
     )
-    if has_harvest and has_permission:
-        return True
-    if (has_harvest or has_permission) and has_fail:
-        return True
-    return False
+    if not has_fail:
+        return False
+    return any(
+        marker in normalized
+        for marker in (
+            "fetch",
+            "listing",
+            "wrong page",
+            "load",
+            "board",
+        )
+    )
+
+
+def _is_clear_login_failure_status(text: Any) -> bool:
+    """True when status is a clear portal-login failure (not in-progress wait)."""
+    if _login_sub_stage(text) is not None:
+        return False
+    normalized = _normalize_status(text)
+    has_fail = any(
+        word in normalized
+        for word in ("fail", "error", "denied", "blocked", "cannot", "unable", "timeout")
+    )
+    if not has_fail:
+        return False
+    return any(
+        marker in normalized
+        for marker in (
+            "login",
+            "wall",
+            "membership",
+            "session",
+            "auth",
+            "sign in",
+            "sign-in",
+        )
+    )
 
 
 def _is_in_progress_login_wait_status(text: Any) -> bool:
-    """True for an in-progress login wait sub-stage (not harvest failure)."""
-    if _is_harvest_permission_failure_status(text):
+    """True for an in-progress login wait sub-stage (not a clear failure)."""
+    if _is_clear_login_failure_status(text):
+        return False
+    if _is_fetch_failure_status(text):
         return False
     return _login_sub_stage(text) is not None
+
+
+def _source_uses_cookie_http(fn: Callable[..., Any]) -> bool:
+    """True when a product fetch helper still bridges via cookie→HTTP."""
+    try:
+        src = inspect.getsource(fn)
+    except (OSError, TypeError):
+        return True
+    markers = (
+        "_fetch_html",
+        "urlopen",
+        "_cookie_header",
+        "_request_headers",
+        "Cookie",
+    )
+    return any(marker in src for marker in markers)
+
+
+def _assert_product_listing_detail_from_browser_page_content(
+    *, adr_label: str, then: str
+) -> None:
+    """Product listing/detail must be browser page content, not cookie→HTTP."""
+    sod = _sod_parser()
+    fetch_listings = getattr(sod, "fetch_listings", None)
+    enrich_detail = getattr(sod, "enrich_detail", None)
+    if fetch_listings is None or enrich_detail is None:
+        raise AssertionError(f"{adr_label}: {then}")
+    if _source_uses_cookie_http(fetch_listings):
+        raise AssertionError(
+            f"{adr_label}: {then} — listing must be read from the controlled "
+            "browser's page content (not cookie→HTTP)"
+        )
+    if _source_uses_cookie_http(enrich_detail):
+        raise AssertionError(
+            f"{adr_label}: {then} — detail must be read from the controlled "
+            "browser's page content (not cookie→HTTP)"
+        )
+
+
+def _assert_widest_not_personalized_land(*, adr_label: str, then: str) -> None:
+    """Product listing URL is widest/cleared-filters, not personalized land."""
+    sod = _sod_parser()
+    search_url = getattr(sod, "_search_url", None)
+    if search_url is None:
+        raise AssertionError(f"{adr_label}: {then}")
+    widest = search_url(None)
+    if widest != SOD_OPERATOR_WIDEST_FETCH_URL:
+        raise AssertionError(
+            f"{adr_label}: {then} — maximum-wide / cleared-filters search must "
+            f"be exactly {SOD_OPERATOR_WIDEST_FETCH_URL!r} (got {widest!r})"
+        )
+    if widest == SOD_OPERATOR_JOB_SEARCH_URL:
+        raise AssertionError(
+            f"{adr_label}: {then} — must not use the personalized default "
+            f"job-search land page {SOD_OPERATOR_JOB_SEARCH_URL!r}"
+        )
+
+
+def _past_wall_browser_session() -> dict[str, Any]:
+    """Hermetic past-membership-wall state for browser page-content fetch."""
+    return {
+        "past_membership_wall": True,
+        "browser_page_content": True,
+    }
 
 
 _DURABLE_PROFILE_DIR_ATTRS = (
@@ -325,6 +451,41 @@ def _is_widest_default_filters(filters: Any) -> bool:
     return True
 
 
+def _classify_fetch_via(session: Any, kwargs: dict[str, Any]) -> str:
+    """Classify injectable fetch as browser page content vs cookie→HTTP."""
+    if kwargs.get("browser") is not None:
+        return "browser_page_content"
+    if kwargs.get("page_content") is not None:
+        return "browser_page_content"
+    if kwargs.get("from_browser_page_content") is True:
+        return "browser_page_content"
+    if isinstance(session, dict):
+        if session.get("browser_page_content") or session.get(
+            "from_browser_page_content"
+        ):
+            return "browser_page_content"
+        if session.get("past_membership_wall") and not _session_has_cookies(session):
+            return "browser_page_content"
+        if _session_has_cookies(session):
+            return "cookie_http"
+    if isinstance(session, str) and session.strip():
+        return "cookie_http"
+    return "other"
+
+
+def _session_has_cookies(session: Any) -> bool:
+    if not isinstance(session, dict):
+        return False
+    cookies = session.get("cookies")
+    if isinstance(cookies, str) and cookies.strip():
+        return True
+    if isinstance(cookies, dict) and any(str(v).strip() for v in cookies.values()):
+        return True
+    if isinstance(cookies, list) and cookies:
+        return True
+    return False
+
+
 def _fetch_job(db_path: str, link: str) -> Optional[dict[str, Any]]:
     conn = _connect(db_path)
     try:
@@ -370,13 +531,19 @@ class _FakeMembershipAuth:
         self,
         *,
         complete_login: bool = True,
-        session: str = "adr0016-usable-session",
+        session: Any | None = None,
         harvest_permission_failure: bool = False,
+        past_wall_with_board_content: bool = False,
         mid_wait_observer: Callable[[], None] | None = None,
     ) -> None:
         self.complete_login = complete_login
-        self.session = session
+        self.session = (
+            session
+            if session is not None
+            else _past_wall_browser_session()
+        )
         self.harvest_permission_failure = harvest_permission_failure
+        self.past_wall_with_board_content = past_wall_with_board_content
         self.mid_wait_observer = mid_wait_observer
         self.open_calls: list[dict[str, Any]] = []
         self.wait_calls: list[dict[str, Any]] = []
@@ -408,8 +575,9 @@ class _FakeMembershipAuth:
         if self.mid_wait_observer is not None:
             self.mid_wait_observer()
         if self.harvest_permission_failure:
-            # Browser may already look logged in; harvest/OS permission blocks
-            # a usable session. Product must surface this (not a healthy wait).
+            # Cookies blocked. When past_wall_with_board_content is set, the
+            # browser is past the wall with readable board content — product
+            # must not skip solely for this raise (see Conflict rows).
             raise RuntimeError(
                 "State of Denmark: harvest/permission failure "
                 "(browser looks logged in; OS blocked session harvest)"
@@ -431,17 +599,25 @@ class _FakeSodBoard:
         listings: list[dict[str, Any]] | None = None,
         detail_by_link: dict[str, dict[str, Any]] | None = None,
         detail_failures: set[str] | None = None,
+        listing_failure: str | None = None,
     ) -> None:
         self.listings = list(listings or [])
         self.detail_by_link = dict(detail_by_link or {})
         self.detail_failures = set(detail_failures or [])
+        self.listing_failure = listing_failure
         self.fetch_calls: list[dict[str, Any]] = []
         self.enrich_calls: list[str] = []
 
     def fetch_listings(self, *, session: Any, filters: Any = None, **kwargs: Any):
+        via = _classify_fetch_via(session, kwargs)
         self.fetch_calls.append(
-            {"session": session, "filters": filters, **kwargs}
+            {"session": session, "filters": filters, "via": via, **kwargs}
         )
+        if self.listing_failure:
+            raise RuntimeError(
+                f"State of Denmark fetch failed: {self.listing_failure} "
+                f"on wide listing (via={via})"
+            )
         return [dict(item) for item in self.listings]
 
     def enrich_detail(self, entry: dict[str, Any], *, session: Any, **kwargs: Any):
@@ -520,7 +696,7 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
         adr_label: str,
         then: str,
         enabled: bool = True,
-        session: Any = "adr0016-preloaded-session",
+        session: Any = None,
         auth: _FakeMembershipAuth | None = None,
         board: _FakeSodBoard | None = None,
         unattended: bool = False,
@@ -529,6 +705,8 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
         sync_fn = _require_sod_sync(adr_label=adr_label, then=then)
         board = board or _FakeSodBoard()
         auth = auth or _FakeMembershipAuth()
+        if session is None and not session_rejected:
+            session = _past_wall_browser_session()
         return sync_fn(
             self.db_path,
             enabled=enabled,
@@ -645,7 +823,6 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             adr_label=adr,
             then=then,
             enabled=True,
-            session="usable",
             board=board,
         )
 
@@ -674,7 +851,6 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             adr_label=adr,
             then=then,
             enabled=False,
-            session="usable",
             board=board,
         )
 
@@ -693,14 +869,19 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
 
     # --- S2 -----------------------------------------------------------------
 
-    def test_s2_success_wide_fetch_enrich_shared_ingest(self) -> None:
-        """ADR-0016 S2 Success: Fetch uses widest default filters; that
-        position is discovered from the listing; available posting/detail
-        enrichment is applied; the new row enters via the same portal →
-        ingest path as other portals.
+    def test_s2_success_browser_content_wide_fetch_enrich_shared_ingest(self) -> None:
+        """ADR-0016 S2 Success: Listing and detail from controlled browser page
+        content (not cookie→HTTP); maximum-wide / cleared-filters search, not
+        personalized land page; listing discovery; detail enrichment; shared
+        portal → ingest.
         """
         adr = "ADR-0016 S2 Success"
         then = THEN_S2_SUCCESS
+        _assert_product_listing_detail_from_browser_page_content(
+            adr_label=adr, then=then
+        )
+        _assert_widest_not_personalized_land(adr_label=adr, then=then)
+
         listing = _listing_entry()
         board = _FakeSodBoard(
             listings=[listing],
@@ -726,7 +907,7 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             stats = sync_fn(
                 self.db_path,
                 enabled=True,
-                session="usable",
+                session=_past_wall_browser_session(),
                 membership_auth=_FakeMembershipAuth(),
                 fetch_listings=board.fetch_listings,
                 enrich_detail=board.enrich_detail,
@@ -734,9 +915,21 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             )
 
         self.assertGreaterEqual(len(board.fetch_calls), 1, msg=f"{adr}: {then}")
+        self.assertEqual(
+            board.fetch_calls[0].get("via"),
+            "browser_page_content",
+            msg=(
+                f"{adr}: {then} — listing/detail must come from controlled "
+                f"browser page content, not cookie→HTTP "
+                f"(got via={board.fetch_calls[0].get('via')!r})"
+            ),
+        )
         self.assertTrue(
             _is_widest_default_filters(board.fetch_calls[0].get("filters")),
-            msg=f"{adr}: {then}",
+            msg=(
+                f"{adr}: {then} — fetch must use maximum-wide / cleared-filters "
+                "search, not the personalized default land page"
+            ),
         )
         self.assertIn(SOD_LISTING_LINK, board.enrich_calls, msg=f"{adr}: {then}")
         self.assertGreaterEqual(
@@ -751,27 +944,55 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             "ADR0016_ENRICHED", row["raw_text"] or "", msg=f"{adr}: {then}"
         )
 
-    def test_s2_empty_listing_no_new_rows(self) -> None:
-        """ADR-0016 S2 Empty: No new rows are ingested from this portal on
-        that attempt.
+    def test_s2_empty_loaded_wide_listing_not_fetch_failure(self) -> None:
+        """ADR-0016 S2 Empty: No new rows; outcome is empty, not a fetch
+        failure and not pretend success with invented rows.
         """
         adr = "ADR-0016 S2 Empty"
         then = THEN_S2_EMPTY
         board = _FakeSodBoard(listings=[])
         before = _count_jobs(self.db_path)
+        stage_messages: list[tuple[str, str]] = []
 
-        stats = self._run_sod_sync(
-            adr_label=adr,
-            then=then,
+        sync_fn = _require_sod_sync(adr_label=adr, then=then)
+        stats = sync_fn(
+            self.db_path,
             enabled=True,
-            session="usable",
-            board=board,
+            session=_past_wall_browser_session(),
+            membership_auth=_FakeMembershipAuth(),
+            fetch_listings=board.fetch_listings,
+            enrich_detail=board.enrich_detail,
+            unattended=False,
+            on_status_message=lambda msg: stage_messages.append(("status", msg)),
         )
 
         self.assertEqual(
             int(stats.get("inserted_new", 0) or 0), 0, msg=f"{adr}: {then}"
         )
         self.assertEqual(_count_jobs(self.db_path), before, msg=f"{adr}: {then}")
+        self.assertFalse(
+            bool(stats.get("error")),
+            msg=(
+                f"{adr}: {then} — outcome must be empty, not a fetch failure "
+                f"(got error={stats.get('error')!r})"
+            ),
+        )
+        status_texts = _report_dashboard_status_texts(stage_messages)
+        fetch_failures = [
+            text for text in status_texts if _is_fetch_failure_status(text)
+        ]
+        self.assertEqual(
+            fetch_failures,
+            [],
+            msg=(
+                f"{adr}: {then} — loaded wide listing with zero positions must "
+                f"not surface a fetch failure (got {fetch_failures!r})"
+            ),
+        )
+        self.assertIsNone(
+            _fetch_job(self.db_path, SOD_LISTING_LINK),
+            msg=f"{adr}: {then} — must not invent rows",
+        )
 
     def test_s2_second_try_existing_not_reinserted_shared_path(self) -> None:
         """ADR-0016 S2 Second try: Those positions are not inserted again as
@@ -806,7 +1027,7 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             stats = sync_fn(
                 self.db_path,
                 enabled=True,
-                session="usable",
+                session=_past_wall_browser_session(),
                 membership_auth=_FakeMembershipAuth(),
                 fetch_listings=board.fetch_listings,
                 enrich_detail=board.enrich_detail,
@@ -826,13 +1047,66 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             msg=f"{adr}: {then}",
         )
 
-    def test_s2_failure_detail_unavailable_still_ingests_listing(self) -> None:
-        """ADR-0016 S2 Failure that matters: That position is still discovered
-        from the listing and continues on the shared ingest path without that
-        detail enrichment.
+    def test_s2_failure_wrong_page_or_load_clear_failure_no_invented_rows(
+        self,
+    ) -> None:
+        """ADR-0016 S2 Failure that matters: Clear failure status for this
+        fetch (visible in the report/dashboard); no new rows from invented
+        content; inserted_new for this portal is 0 with no invented rows.
         """
         adr = "ADR-0016 S2 Failure that matters"
         then = THEN_S2_FAILURE
+        board = _FakeSodBoard(listing_failure="wrong page")
+        before = _count_jobs(self.db_path)
+        stage_messages: list[tuple[str, str]] = []
+
+        sync_fn = _require_sod_sync(adr_label=adr, then=then)
+        stats = sync_fn(
+            self.db_path,
+            enabled=True,
+            session=_past_wall_browser_session(),
+            membership_auth=_FakeMembershipAuth(),
+            fetch_listings=board.fetch_listings,
+            enrich_detail=board.enrich_detail,
+            unattended=False,
+            on_status_message=lambda msg: stage_messages.append(("status", msg)),
+        )
+
+        self.assertEqual(
+            int(stats.get("inserted_new", 0) or 0), 0, msg=f"{adr}: {then}"
+        )
+        self.assertEqual(_count_jobs(self.db_path), before, msg=f"{adr}: {then}")
+        self.assertIsNone(
+            _fetch_job(self.db_path, SOD_LISTING_LINK),
+            msg=f"{adr}: {then} — no invented rows",
+        )
+        self.assertTrue(
+            bool(stats.get("error")),
+            msg=(
+                f"{adr}: {then} — wrong page / load failure must be a clear "
+                f"fetch failure (got stats={stats!r})"
+            ),
+        )
+        status_texts = _report_dashboard_status_texts(stage_messages)
+        failure_on_report = [
+            text for text in status_texts if _is_fetch_failure_status(text)
+        ]
+        self.assertTrue(
+            failure_on_report,
+            msg=(
+                f"{adr}: {then} — report/dashboard must show a clear fetch "
+                f"failure status for this fetch (got statuses={status_texts!r}, "
+                f"error={stats.get('error')!r})"
+            ),
+        )
+
+    def test_s2_conflict_detail_unusable_still_ingests_listing(self) -> None:
+        """ADR-0016 S2 Conflict: That position is still discovered from the
+        listing and continues on the shared ingest path without that detail
+        enrichment.
+        """
+        adr = "ADR-0016 S2 Conflict"
+        then = THEN_S2_CONFLICT_DETAIL
         listing = _listing_entry()
         board = _FakeSodBoard(
             listings=[listing],
@@ -851,7 +1125,7 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             stats = sync_fn(
                 self.db_path,
                 enabled=True,
-                session="usable",
+                session=_past_wall_browser_session(),
                 membership_auth=_FakeMembershipAuth(),
                 fetch_listings=board.fetch_listings,
                 enrich_detail=board.enrich_detail,
@@ -871,13 +1145,76 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             "ADR0016_ENRICHED", row["raw_text"] or "", msg=f"{adr}: {then}"
         )
 
+    def test_s2_conflict_harvest_fail_still_browser_content_fetch(self) -> None:
+        """ADR-0016 S2 Conflict: Portal is not skipped solely because cookies
+        could not be harvested; listing/detail still come from controlled
+        browser page content when usable.
+        """
+        adr = "ADR-0016 S2 Conflict"
+        then = THEN_S2_CONFLICT_HARVEST
+        listing = _listing_entry()
+        board = _FakeSodBoard(
+            listings=[listing],
+            detail_by_link={
+                SOD_LISTING_LINK: {"raw_text": "full posting ADR0016_ENRICHED"},
+            },
+        )
+        # Past wall with usable board; cookie harvest blocked.
+        auth = _FakeMembershipAuth(
+            harvest_permission_failure=True,
+            past_wall_with_board_content=True,
+        )
+        sync_fn = _require_sod_sync(adr_label=adr, then=then)
+        portal_mod = _portal_sync()
+
+        with patch.object(
+            portal_mod,
+            "ingest_entries_to_db",
+            wraps=portal_mod.ingest_entries_to_db,
+        ) as mock_ingest:
+            stats = sync_fn(
+                self.db_path,
+                enabled=True,
+                session=None,
+                session_rejected=True,
+                membership_auth=auth,
+                fetch_listings=board.fetch_listings,
+                enrich_detail=board.enrich_detail,
+                unattended=False,
+            )
+
+        self.assertFalse(
+            bool(stats.get("skipped_disabled")),
+            msg=f"{adr}: {then}",
+        )
+        self.assertFalse(
+            bool(stats.get("error")),
+            msg=(
+                f"{adr}: {then} — must not skip solely because cookies could "
+                f"not be harvested (got error={stats.get('error')!r})"
+            ),
+        )
+        self.assertGreaterEqual(len(board.fetch_calls), 1, msg=f"{adr}: {then}")
+        self.assertEqual(
+            board.fetch_calls[0].get("via"),
+            "browser_page_content",
+            msg=f"{adr}: {then}",
+        )
+        mock_ingest.assert_called()
+        self.assertGreaterEqual(
+            int(stats.get("inserted_new", 0) or 0), 1, msg=f"{adr}: {then}"
+        )
+        row = _fetch_job(self.db_path, SOD_LISTING_LINK)
+        self.assertIsNotNone(row, msg=f"{adr}: {then}")
+
     # --- S3 -----------------------------------------------------------------
 
-    def test_s3_success_browser_login_persist_then_fetch(self) -> None:
+    def test_s3_success_browser_login_then_browser_content_fetch(self) -> None:
         """ADR-0016 S3 Success: Real browser login opens using a persistent
-        non-anonymous profile; usable session harvested and persisted; fetch
-        then proceeds with widest filters, listing discovery, detail
-        enrichment when available, and shared portal → ingest.
+        non-anonymous profile; after the wall is cleared, listing and detail
+        are read from controlled browser page content (not cookie→HTTP);
+        maximum-wide / cleared-filters search; listing discovery; detail
+        enrichment; shared portal → ingest.
         """
         adr = "ADR-0016 S3 Success"
         then = THEN_S3_SUCCESS
@@ -886,22 +1223,20 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
         if not hasattr(portal_mod, "ingest_entries_to_db"):
             raise AssertionError(f"{adr}: {then}")
 
-        # Operator-confirmed URL pins (split — do not conflate):
-        # (1) login open exact; (3) widest listing fetch exact; (2)/(3)
-        # post-login land only (wall cleared) — separate from fetch.
+        _assert_product_listing_detail_from_browser_page_content(
+            adr_label=adr, then=then
+        )
+        _assert_widest_not_personalized_land(adr_label=adr, then=then)
+
         from spejder.parsers.state_of_denmark_portal import (
             SOD_LOGIN_URL,
             StateOfDenmarkMembershipAuth,
             runtime_membership_auth,
-            _search_url,
             _url_is_membership_login,
         )
 
         default_auth = StateOfDenmarkMembershipAuth()
         runtime_auth = runtime_membership_auth()
-        # (P) durable non-anonymous profile — not throwaway anonymous default.
-        # anonymous=False alone must not pass; require explicit persistent +
-        # durable (non-temp) user-data / profile dir.
         for label, auth_obj in (
             ("StateOfDenmarkMembershipAuth()", default_auth),
             ("runtime_membership_auth()", runtime_auth),
@@ -947,20 +1282,6 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
                 ),
             )
 
-        # Widest listing fetch URL Spejder uses: exact (3) only — not bare (2).
-        widest_fetch_url = _search_url(None)
-        self.assertEqual(
-            widest_fetch_url,
-            SOD_OPERATOR_WIDEST_FETCH_URL,
-            msg=(
-                f"{adr}: {then} — widest listing fetch URL must be exactly "
-                f"{SOD_OPERATOR_WIDEST_FETCH_URL!r} "
-                f"(got {widest_fetch_url!r})"
-            ),
-        )
-
-        # Post-login land (membership wall cleared): (2) or (3) succeed;
-        # gate (1) remains the wall. Not a fetch-URL assert.
         self.assertTrue(
             _url_is_membership_login(SOD_OPERATOR_LOGIN_OPEN_URL),
             msg=(
@@ -981,7 +1302,8 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             )
 
         auth = _FakeMembershipAuth(
-            complete_login=True, session="sess-after-login"
+            complete_login=True,
+            session=_past_wall_browser_session(),
         )
         listing = _listing_entry()
         board = _FakeSodBoard(
@@ -1011,8 +1333,6 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
 
         self.assertGreaterEqual(len(auth.open_calls), 1, msg=f"{adr}: {then}")
         self.assertGreaterEqual(len(auth.wait_calls), 1, msg=f"{adr}: {then}")
-        # Hermetic open path must record the durable profile (kwargs and/or
-        # auth attrs). A mock with only anonymous=False still fails here.
         self.assertTrue(
             any(
                 _open_kwargs_use_persistent_non_anonymous_profile(call)
@@ -1024,10 +1344,16 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
                 f"(got open_calls={auth.open_calls!r})"
             ),
         )
-        self.assertEqual(
-            auth.persist_calls, ["sess-after-login"], msg=f"{adr}: {then}"
-        )
         self.assertGreaterEqual(len(board.fetch_calls), 1, msg=f"{adr}: {then}")
+        self.assertEqual(
+            board.fetch_calls[0].get("via"),
+            "browser_page_content",
+            msg=(
+                f"{adr}: {then} — after the wall is cleared, listing/detail "
+                "must be read from controlled browser page content "
+                "(not cookie→HTTP as the successful fetch)"
+            ),
+        )
         self.assertTrue(
             _is_widest_default_filters(board.fetch_calls[0].get("filters")),
             msg=f"{adr}: {then}",
@@ -1044,10 +1370,10 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             "ADR0016_ENRICHED", row["raw_text"] or "", msg=f"{adr}: {then}"
         )
 
-        # Same Then covers unattended/background GUI when login completes,
-        # including shared portal → ingest after login.
+        # Same Then covers unattended/background GUI when login completes.
         auth2 = _FakeMembershipAuth(
-            complete_login=True, session="sess-unattended-ok"
+            complete_login=True,
+            session=_past_wall_browser_session(),
         )
         link2 = "https://careers.state-of-denmark.com/jobs/adr0016-two"
         board2 = _FakeSodBoard(
@@ -1076,7 +1402,9 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
         self.assertGreaterEqual(len(auth2.open_calls), 1, msg=f"{adr}: {then}")
         self.assertGreaterEqual(len(auth2.wait_calls), 1, msg=f"{adr}: {then}")
         self.assertEqual(
-            auth2.persist_calls, ["sess-unattended-ok"], msg=f"{adr}: {then}"
+            board2.fetch_calls[0].get("via"),
+            "browser_page_content",
+            msg=f"{adr}: {then}",
         )
         mock_ingest2.assert_called()
         self.assertGreaterEqual(
@@ -1089,16 +1417,16 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             "ADR0016_ENRICHED", row2["raw_text"] or "", msg=f"{adr}: {then}"
         )
 
-    def test_s3_failure_harvest_permission_no_session_no_ingest(self) -> None:
-        """ADR-0016 S3 Failure that matters: harvest/permission failure status
-        visible in report/dashboard (distinct from in-progress login wait);
-        no usable session persisted; no new rows ingested.
+    def test_s3_failure_wait_ends_without_wall_clear_login_failure(self) -> None:
+        """ADR-0016 S3 Failure that matters: No successful browser-content
+        fetch; no new rows; status is a clear login failure, not a healthy
+        in-progress wait.
         """
         adr = "ADR-0016 S3 Failure that matters"
         then = THEN_S3_FAILURE
         board = _FakeSodBoard(listings=[_listing_entry()])
         before = _count_jobs(self.db_path)
-        auth = _FakeMembershipAuth(harvest_permission_failure=True)
+        auth = _FakeMembershipAuth(complete_login=False)
 
         stage_messages, stats = self._run_gui_sod_login_attempt(
             adr_label=adr, then=then, auth=auth, board=board
@@ -1106,79 +1434,56 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
 
         self.assertGreaterEqual(len(auth.open_calls), 1, msg=f"{adr}: {then}")
         self.assertGreaterEqual(len(auth.wait_calls), 1, msg=f"{adr}: {then}")
-        self.assertEqual(auth.persist_calls, [], msg=f"{adr}: {then}")
-        self.assertEqual(board.fetch_calls, [], msg=f"{adr}: {then}")
+        self.assertEqual(
+            board.fetch_calls,
+            [],
+            msg=(
+                f"{adr}: {then} — no successful browser-content fetch for "
+                "this portal from that wait"
+            ),
+        )
         self.assertEqual(
             int(stats.get("inserted_new", 0) or 0), 0, msg=f"{adr}: {then}"
         )
         self.assertEqual(_count_jobs(self.db_path), before, msg=f"{adr}: {then}")
 
         status_texts = _report_dashboard_status_texts(stage_messages)
-        harvest_statuses = [
-            text
-            for text in status_texts
-            if _is_harvest_permission_failure_status(text)
+        login_failures = [
+            text for text in status_texts if _is_clear_login_failure_status(text)
         ]
         self.assertTrue(
-            harvest_statuses,
+            login_failures,
             msg=(
-                f"{adr}: {then} — report/dashboard must show a "
-                f"harvest/permission failure status (got {status_texts!r})"
+                f"{adr}: {then} — report/dashboard must show a clear login "
+                f"failure status, not a healthy in-progress wait "
+                f"(got statuses={status_texts!r}, error={stats.get('error')!r})"
             ),
         )
-        # Final portal-login-related status must not remain an in-progress wait.
+        # Final portal-login-related status must be that clear failure.
         login_related = [
             text
             for text in status_texts
-            if _is_harvest_permission_failure_status(text)
+            if _is_clear_login_failure_status(text)
             or _is_in_progress_login_wait_status(text)
             or _is_static_opening_only_status(text)
         ]
         self.assertTrue(login_related, msg=f"{adr}: {then}")
         final_login_status = login_related[-1]
         self.assertTrue(
-            _is_harvest_permission_failure_status(final_login_status),
+            _is_clear_login_failure_status(final_login_status),
             msg=(
-                f"{adr}: {then} — final login status must be harvest/permission "
-                f"failure, not in-progress wait (got {final_login_status!r})"
+                f"{adr}: {then} — final report/dashboard status must be a "
+                f"clear login failure, not an in-progress wait "
+                f"(got {final_login_status!r})"
             ),
         )
         self.assertFalse(
             _is_in_progress_login_wait_status(final_login_status),
             msg=(
-                f"{adr}: {then} — harvest/permission failure must be distinct "
-                f"from in-progress login wait (got {final_login_status!r})"
+                f"{adr}: {then} — must not remain a healthy in-progress wait "
+                f"(got {final_login_status!r})"
             ),
         )
-
-    def test_s3_timeout_wait_ends_without_session_no_ingest(self) -> None:
-        """ADR-0016 S3 Timeout: No usable session is persisted from that wait;
-        this portal does not ingest new rows on that attempt.
-        """
-        adr = "ADR-0016 S3 Timeout"
-        then = THEN_S3_TIMEOUT
-        auth = _FakeMembershipAuth(complete_login=False)
-        board = _FakeSodBoard(listings=[_listing_entry()])
-        before = _count_jobs(self.db_path)
-
-        stats = self._run_sod_sync(
-            adr_label=adr,
-            then=then,
-            enabled=True,
-            session=None,
-            session_rejected=True,
-            auth=auth,
-            board=board,
-        )
-
-        self.assertGreaterEqual(len(auth.open_calls), 1, msg=f"{adr}: {then}")
-        self.assertGreaterEqual(len(auth.wait_calls), 1, msg=f"{adr}: {then}")
-        self.assertEqual(auth.persist_calls, [], msg=f"{adr}: {then}")
-        self.assertEqual(board.fetch_calls, [], msg=f"{adr}: {then}")
-        self.assertEqual(
-            int(stats.get("inserted_new", 0) or 0), 0, msg=f"{adr}: {then}"
-        )
-        self.assertEqual(_count_jobs(self.db_path), before, msg=f"{adr}: {then}")
 
     def test_s3_failure_unattended_opens_browser_and_waits(self) -> None:
         """ADR-0016 S3 Failure (unattended): Spejder opens real browser login
@@ -1196,10 +1501,6 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             runtime_membership_auth,
         )
 
-        # GUI sync / process_inbox pass runtime_membership_auth(). Operator
-        # login wait must stay > 0 so open_browser_login attempts a real
-        # controlled browser — not the zero-wait early return that finishes
-        # as an immediate no-session without opening a tab.
         saved_env = os.environ.pop(_ENV_LOGIN_WAIT, None)
         browser_open_attempted = {"called": False}
         captured: dict[str, Any] = {}
@@ -1214,7 +1515,6 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             captured["unattended"] = kwargs.get("unattended")
             if not bool(kwargs.get("enabled", True)):
                 return {**_ITDAY_IDLE, "skipped_disabled": True}
-            # Hermetic listing/detail; real membership_auth from GUI factory.
             stats = sync_fn(
                 self.db_path,
                 enabled=True,
@@ -1262,8 +1562,6 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
                 True,
                 msg=f"{adr}: {then}",
             )
-            # Same factory GUI uses (and process_inbox): wait must be positive
-            # so open does not take the zero-wait early return (operator symptom).
             factory_auth = runtime_membership_auth()
             self.assertGreater(
                 float(getattr(auth, "wait_seconds", 0) or 0),
@@ -1289,8 +1587,6 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
                     "(not the zero-wait early return / immediate no-session)"
                 ),
             )
-            # Then “and waits”: wait must actually run (sibling S3 rows assert
-            # wait calls; config alone is not enough).
             self.assertGreaterEqual(
                 mock_wait.call_count,
                 1,
@@ -1315,6 +1611,68 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             if saved_env is not None:
                 os.environ[_ENV_LOGIN_WAIT] = saved_env
 
+    def test_s3_conflict_harvest_fail_reads_browser_continues_toward_s2(
+        self,
+    ) -> None:
+        """ADR-0016 S3 Conflict: Does not skip solely because cookies could
+        not be harvested; reads usable board content from the controlled
+        browser when available and continues toward S2.
+        """
+        adr = "ADR-0016 S3 Conflict"
+        then = THEN_S3_CONFLICT_HARVEST
+        listing = _listing_entry()
+        board = _FakeSodBoard(
+            listings=[listing],
+            detail_by_link={
+                SOD_LISTING_LINK: {"raw_text": "full posting ADR0016_ENRICHED"},
+            },
+        )
+        auth = _FakeMembershipAuth(
+            harvest_permission_failure=True,
+            past_wall_with_board_content=True,
+        )
+        sync_fn = _require_sod_sync(adr_label=adr, then=then)
+        portal_mod = _portal_sync()
+
+        with patch.object(
+            portal_mod,
+            "ingest_entries_to_db",
+            wraps=portal_mod.ingest_entries_to_db,
+        ) as mock_ingest:
+            stats = sync_fn(
+                self.db_path,
+                enabled=True,
+                session=None,
+                session_rejected=True,
+                membership_auth=auth,
+                fetch_listings=board.fetch_listings,
+                enrich_detail=board.enrich_detail,
+                unattended=False,
+            )
+
+        self.assertGreaterEqual(len(auth.open_calls), 1, msg=f"{adr}: {then}")
+        self.assertGreaterEqual(len(auth.wait_calls), 1, msg=f"{adr}: {then}")
+        self.assertFalse(
+            bool(stats.get("error")),
+            msg=(
+                f"{adr}: {then} — must not skip solely because cookies could "
+                f"not be harvested (got error={stats.get('error')!r})"
+            ),
+        )
+        self.assertGreaterEqual(len(board.fetch_calls), 1, msg=f"{adr}: {then}")
+        self.assertEqual(
+            board.fetch_calls[0].get("via"),
+            "browser_page_content",
+            msg=f"{adr}: {then}",
+        )
+        mock_ingest.assert_called()
+        self.assertGreaterEqual(
+            int(stats.get("inserted_new", 0) or 0), 1, msg=f"{adr}: {then}"
+        )
+        self.assertIsNotNone(
+            _fetch_job(self.db_path, SOD_LISTING_LINK), msg=f"{adr}: {then}"
+        )
+
     # --- S4 -----------------------------------------------------------------
 
     def test_s4_success_login_sub_stage_not_static_no_fetch_during_wait(
@@ -1323,8 +1681,8 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
         """ADR-0016 S4 Success: Report/dashboard shows the current login
         sub-stage as exactly one of: opening login, waiting for login,
         harvesting session (not a single static opening line for the whole
-        wait). The fetch sub-stage appears only after a usable session
-        exists — not during the pre-session login wait.
+        wait). The fetch sub-stage appears only after the membership wall is
+        cleared — not during the pre-wall login wait.
         """
         adr = "ADR-0016 S4 Success"
         then = THEN_S4_SUCCESS
@@ -1338,7 +1696,7 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
 
         auth = _FakeMembershipAuth(
             complete_login=True,
-            session="sess-s4-ok",
+            session=_past_wall_browser_session(),
             mid_wait_observer=_observe_mid_wait,
         )
         board = _FakeSodBoard(
@@ -1348,7 +1706,6 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             },
         )
 
-        # Capture the live stage_messages list used by the GUI helper.
         sync_fn = _require_sod_sync(adr_label=adr, then=then)
         stage_messages: list[tuple[str, str]] = []
         stage_messages_box[0] = stage_messages
@@ -1396,15 +1753,13 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             msg=f"{adr}: {then} — mid-wait observer must see report statuses",
         )
 
-        # Current report/dashboard line during pre-session wait (latest emit).
-        # A brief named emission then a static opening line must still fail.
         current_status = mid_wait_statuses[-1]
         current_sub_stage = _login_sub_stage(current_status)
         self.assertIsNotNone(
             current_sub_stage,
             msg=(
                 f"{adr}: {then} — current report/dashboard status during "
-                f"pre-session wait must be exactly one of: opening login, "
+                f"pre-wall wait must be exactly one of: opening login, "
                 f"waiting for login, harvesting session (not a static "
                 f"opening line or other status; got current={current_status!r} "
                 f"in mid-wait {mid_wait_statuses!r})"
@@ -1423,12 +1778,11 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             ),
         )
 
-        # Fetch sub-stage only after usable session — not during pre-session wait.
         self.assertFalse(
             _is_fetch_sub_stage(current_status),
             msg=(
                 f"{adr}: {then} — fetch sub-stage must not be current during "
-                f"the pre-session login wait (got {current_status!r})"
+                f"the pre-wall login wait (got {current_status!r})"
             ),
         )
         mid_fetch = [
@@ -1439,52 +1793,53 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
             [],
             msg=(
                 f"{adr}: {then} — fetch sub-stage must not appear during the "
-                f"pre-session login wait (got {mid_fetch!r} in "
+                f"pre-wall login wait (got {mid_fetch!r} in "
                 f"{mid_wait_statuses!r})"
             ),
         )
 
-    def test_s4_failure_harvest_permission_not_login_wait_status(self) -> None:
-        """ADR-0016 S4 Failure that matters: Report/dashboard shows a
-        harvest/permission failure status for this portal login, not an
-        in-progress login wait status.
+    def test_s4_failure_wait_ends_clear_login_failure_not_wait_status(
+        self,
+    ) -> None:
+        """ADR-0016 S4 Failure that matters: Report/dashboard shows a clear
+        failure status for this portal login, not an in-progress login wait
+        status.
         """
         adr = "ADR-0016 S4 Failure that matters"
         then = THEN_S4_FAILURE
-        auth = _FakeMembershipAuth(harvest_permission_failure=True)
+        auth = _FakeMembershipAuth(complete_login=False)
 
-        stage_messages, _stats = self._run_gui_sod_login_attempt(
+        stage_messages, stats = self._run_gui_sod_login_attempt(
             adr_label=adr, then=then, auth=auth
         )
 
         status_texts = _report_dashboard_status_texts(stage_messages)
-        harvest_statuses = [
-            text
-            for text in status_texts
-            if _is_harvest_permission_failure_status(text)
+        login_failures = [
+            text for text in status_texts if _is_clear_login_failure_status(text)
         ]
         self.assertTrue(
-            harvest_statuses,
+            login_failures,
             msg=(
-                f"{adr}: {then} — report/dashboard must show a "
-                f"harvest/permission failure status for this portal login "
-                f"(got {status_texts!r})"
+                f"{adr}: {then} — report/dashboard must show a clear failure "
+                f"status for this portal login, not an in-progress login wait "
+                f"(got statuses={status_texts!r}, error={stats.get('error')!r})"
             ),
         )
         login_related = [
             text
             for text in status_texts
-            if _is_harvest_permission_failure_status(text)
+            if _is_clear_login_failure_status(text)
             or _is_in_progress_login_wait_status(text)
             or _is_static_opening_only_status(text)
         ]
         self.assertTrue(login_related, msg=f"{adr}: {then}")
         final_login_status = login_related[-1]
         self.assertTrue(
-            _is_harvest_permission_failure_status(final_login_status),
+            _is_clear_login_failure_status(final_login_status),
             msg=(
-                f"{adr}: {then} — must show harvest/permission failure, not "
-                f"an in-progress login wait status (got {final_login_status!r})"
+                f"{adr}: {then} — final report/dashboard status must be a "
+                f"clear portal-login failure, not an in-progress wait "
+                f"(got {final_login_status!r})"
             ),
         )
         self.assertFalse(

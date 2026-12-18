@@ -3,7 +3,9 @@
 Production defaults for portal sync injectables. Session file is workspace-
 resolved ``state_of_denmark_session.json``; login wait defaults to 15 minutes.
 Password paste is not the primary auth path — Spejder opens a controlled
-browser, waits for membership login, harvests cookies, then persists them.
+browser, waits for membership login, then reads listing/detail from that
+browser's page content (not cookie harvest into a separate HTTP client).
+Optional cookie persist is only a reopen aid.
 """
 
 from __future__ import annotations
@@ -18,12 +20,9 @@ import socket
 import struct
 import subprocess
 import time
-import urllib.error
 import urllib.request
 from typing import Any
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urljoin, urlparse
-from urllib.request import Request, urlopen
 
 from bs4 import BeautifulSoup
 
@@ -41,10 +40,6 @@ SOD_SESSION_FILENAME = "state_of_denmark_session.json"
 SOD_BROWSER_PROFILE_DIRNAME = "state_of_denmark_browser_profile"
 # Plan default: operator login wait bound (15 minutes).
 SOD_LOGIN_WAIT_SECONDS = 15 * 60
-_DEFAULT_USER_AGENT = (
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-)
 _POLL_INTERVAL_SEC = 2.0
 _LOGIN_MARKERS = (
     "sign in",
@@ -62,7 +57,7 @@ def browser_profile_dir() -> str:
 
 
 class MembershipSessionRejected(RuntimeError):
-    """Session missing auth or board returned a login wall / 401 / 403."""
+    """Board page content shows the membership login wall (not past the wall)."""
 
 
 def session_file_path() -> str:
@@ -70,6 +65,12 @@ def session_file_path() -> str:
 
 
 def load_persisted_session() -> Any:
+    """Load disk reopen aid only — never a live page-content fetch session.
+
+    Flags / cookies / stale ports on disk are hints to reopen the durable
+    browser profile. Product fetch requires a live browser handle from
+    ``reopen_for_board_fetch`` or a completed login wait.
+    """
     path = session_file_path()
     if not os.path.isfile(path):
         return None
@@ -78,8 +79,15 @@ def load_persisted_session() -> Any:
             payload = json.load(handle)
     except (OSError, json.JSONDecodeError, TypeError, ValueError):
         return None
-    if not _session_is_usable(payload):
+    if not _persisted_is_reopen_aid(payload):
         return None
+    # Never surface stale live handles / CDP ports from a prior process.
+    if isinstance(payload, dict):
+        return {
+            key: value
+            for key, value in payload.items()
+            if key not in ("browser", "page", "chrome_cdp_port", "page_content")
+        }
     return payload
 
 
@@ -92,56 +100,54 @@ def clear_persisted_session() -> None:
         pass
 
 
-def _session_is_usable(session: Any) -> bool:
+def _persisted_is_reopen_aid(session: Any) -> bool:
+    """True when disk JSON hints a prior past-wall login (reopen aid only)."""
     if session is None:
         return False
     if isinstance(session, str):
         return bool(session.strip())
-    if isinstance(session, dict):
-        cookies = session.get("cookies")
-        if isinstance(cookies, str) and cookies.strip():
-            return True
-        if isinstance(cookies, dict) and any(str(v).strip() for v in cookies.values()):
-            return True
-        if isinstance(cookies, list) and cookies:
-            return True
-        token = session.get("token") or session.get("session")
-        return bool(isinstance(token, str) and token.strip())
-    return False
+    if not isinstance(session, dict):
+        return False
+    if session.get("browser_page_content") or session.get(
+        "from_browser_page_content"
+    ):
+        return True
+    if session.get("past_membership_wall"):
+        return True
+    cookies = session.get("cookies")
+    if isinstance(cookies, str) and cookies.strip():
+        return True
+    if isinstance(cookies, dict) and any(str(v).strip() for v in cookies.values()):
+        return True
+    if isinstance(cookies, list) and cookies:
+        return True
+    token = session.get("token") or session.get("session")
+    return bool(isinstance(token, str) and token.strip())
 
 
-def _cookie_header(session: Any) -> str:
-    if session is None:
-        return ""
-    if isinstance(session, str):
-        return session.strip()
-    if isinstance(session, dict):
-        cookies = session.get("cookies")
-        if isinstance(cookies, str):
-            return cookies.strip()
-        if isinstance(cookies, dict):
-            return "; ".join(f"{k}={v}" for k, v in cookies.items() if v is not None)
-        if isinstance(cookies, list):
-            parts: list[str] = []
-            for item in cookies:
-                if isinstance(item, dict) and item.get("name"):
-                    parts.append(f"{item['name']}={item.get('value', '')}")
-            return "; ".join(parts)
-        token = session.get("token") or session.get("session")
-        if isinstance(token, str) and token.strip():
-            return token.strip()
-    return ""
-
-
-def _request_headers(session: Any) -> dict[str, str]:
-    headers = {
-        "User-Agent": _DEFAULT_USER_AGENT,
-        "Accept": "text/html,application/xhtml+xml",
-    }
-    cookie = _cookie_header(session)
-    if cookie:
-        headers["Cookie"] = cookie
-    return headers
+def session_has_live_page_content(session: Any) -> bool:
+    """True when session can supply board HTML without reopening a browser."""
+    if not isinstance(session, dict):
+        return False
+    if session.get("page_content") is not None:
+        return True
+    if session.get("browser") is not None or session.get("page") is not None:
+        return True
+    # In-process Chrome CDP only — never trust a port revived from disk alone.
+    raw_port = session.get("chrome_cdp_port")
+    if raw_port is None:
+        return False
+    try:
+        port = int(raw_port)
+    except (TypeError, ValueError):
+        return False
+    try:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/json/version", timeout=1
+        ) as resp:
+            return int(getattr(resp, "status", 0) or 0) == 200
+    except Exception:
+        return False
 
 
 def _html_is_login_wall(html_text: str) -> bool:
@@ -153,25 +159,171 @@ def _html_is_login_wall(html_text: str) -> bool:
     return has_password and hits >= 1
 
 
-def _fetch_html(url: str, *, session: Any, timeout_sec: int = 20) -> str:
-    req = Request(url, headers=_request_headers(session))
+def _playwright_page_html(page: Any, url: str) -> str:
+    """Navigate a Playwright page and return its HTML content."""
     try:
-        with urlopen(req, timeout=timeout_sec) as response:
-            charset = response.headers.get_content_charset() or "utf-8"
-            html_text = response.read().decode(charset, errors="replace")
-    except HTTPError as exc:
-        if int(getattr(exc, "code", 0) or 0) in (401, 403):
-            raise MembershipSessionRejected(
-                f"State of Denmark session rejected ({exc.code}) for {url}"
-            ) from exc
-        raise RuntimeError(f"State of Denmark fetch failed for {url}: {exc}") from exc
-    except (URLError, TimeoutError, OSError) as exc:
-        raise RuntimeError(f"State of Denmark fetch failed for {url}: {exc}") from exc
+        page.goto(url, wait_until="domcontentloaded")
+        html_text = str(page.content() or "")
+    except Exception as exc:
+        raise RuntimeError(
+            f"State of Denmark fetch failed: cannot load board page for {url}: {exc}"
+        ) from exc
+    if not html_text.strip():
+        raise RuntimeError(
+            f"State of Denmark fetch failed: empty load for {url}"
+        )
     if _html_is_login_wall(html_text):
         raise MembershipSessionRejected(
             f"State of Denmark login wall for {url}"
         )
     return html_text
+
+
+def _cdp_document_html(ws_url: str) -> str:
+    result = _cdp_call(
+        ws_url,
+        "Runtime.evaluate",
+        {
+            "expression": (
+                "document.documentElement "
+                "? document.documentElement.outerHTML "
+                ": ''"
+            ),
+            "returnByValue": True,
+        },
+    )
+    return str(((result or {}).get("result") or {}).get("value") or "")
+
+
+def _cdp_wait_document_ready(ws_url: str, *, timeout_sec: float = 15.0) -> str:
+    """Poll until ``document.readyState`` is interactive/complete, then return HTML."""
+    deadline = time.monotonic() + max(0.5, timeout_sec)
+    last_html = ""
+    while time.monotonic() < deadline:
+        state_result = _cdp_call(
+            ws_url,
+            "Runtime.evaluate",
+            {
+                "expression": "document.readyState || ''",
+                "returnByValue": True,
+            },
+        )
+        state = str(
+            ((state_result or {}).get("result") or {}).get("value") or ""
+        ).lower()
+        last_html = _cdp_document_html(ws_url)
+        if state in ("interactive", "complete") and last_html.strip():
+            return last_html
+        time.sleep(0.1)
+    if last_html.strip():
+        return last_html
+    raise OSError("Chrome page did not become ready for content read")
+
+
+def _cdp_pick_target(pages: list[Any]) -> tuple[str, str]:
+    """Pick (page_url, websocket_url), preferring past-wall board-host tabs."""
+    board_host = (urlparse(SOD_PORTAL_BASE).hostname or "").lower()
+    past_wall_ws = ""
+    past_wall_url = ""
+    login_ws = ""
+    login_url = ""
+    fallback_ws = ""
+    fallback_url = ""
+    for page in pages:
+        if not isinstance(page, dict):
+            continue
+        page_url = str(page.get("url") or "")
+        ws = str(page.get("webSocketDebuggerUrl") or "")
+        if not page_url.startswith("http"):
+            continue
+        if not fallback_url:
+            fallback_url = page_url
+            fallback_ws = ws
+        on_board = bool(board_host) and board_host in page_url.lower()
+        if not on_board:
+            continue
+        if _url_is_membership_login(page_url):
+            if not login_url:
+                login_url = page_url
+                login_ws = ws
+            continue
+        if not past_wall_url:
+            past_wall_url = page_url
+            past_wall_ws = ws
+    if past_wall_url:
+        return past_wall_url, past_wall_ws
+    if login_url:
+        return login_url, login_ws
+    return fallback_url, fallback_ws
+
+
+def _cdp_page_html(port: int, url: str) -> str:
+    """Navigate via Chrome DevTools and return document HTML."""
+    try:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/json/list", timeout=5
+        ) as resp:
+            pages = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        raise RuntimeError(
+            f"State of Denmark fetch failed: cannot reach browser for {url}: {exc}"
+        ) from exc
+    ws_url = ""
+    if isinstance(pages, list):
+        _page_url, ws_url = _cdp_pick_target(pages)
+        del _page_url
+    if not ws_url:
+        raise RuntimeError(
+            f"State of Denmark fetch failed: no browser page for {url}"
+        )
+    try:
+        _cdp_call(ws_url, "Page.enable")
+        _cdp_call(ws_url, "Page.navigate", {"url": url})
+        html_text = _cdp_wait_document_ready(ws_url)
+    except Exception as exc:
+        raise RuntimeError(
+            f"State of Denmark fetch failed: cannot load board page for {url}: {exc}"
+        ) from exc
+    if not html_text.strip():
+        raise RuntimeError(
+            f"State of Denmark fetch failed: empty load for {url}"
+        )
+    if _html_is_login_wall(html_text):
+        raise MembershipSessionRejected(
+            f"State of Denmark login wall for {url}"
+        )
+    return html_text
+
+
+def _html_from_browser_page(url: str, *, session: Any, **kwargs: Any) -> str:
+    """Read HTML from the controlled browser's page content (product fetch).
+
+    Cookie harvest into a separate HTTP client is not used here.
+    """
+    injected = kwargs.get("page_content")
+    if injected is not None:
+        return str(injected)
+    if isinstance(session, dict) and session.get("page_content") is not None:
+        return str(session["page_content"])
+    page = kwargs.get("browser") or kwargs.get("page")
+    if page is None and isinstance(session, dict):
+        page = session.get("browser") or session.get("page")
+    if page is not None:
+        return _playwright_page_html(page, url)
+    port: int | None = None
+    raw_port = kwargs.get("chrome_cdp_port")
+    if raw_port is None and isinstance(session, dict):
+        raw_port = session.get("chrome_cdp_port")
+    if raw_port is not None:
+        try:
+            port = int(raw_port)
+        except (TypeError, ValueError):
+            port = None
+    if port is not None:
+        return _cdp_page_html(port, url)
+    raise RuntimeError(
+        f"State of Denmark fetch failed: cannot load board page content for {url}"
+    )
 
 
 def _search_url(filters: dict[str, Any] | None) -> str:
@@ -499,7 +651,7 @@ class StateOfDenmarkMembershipAuth:
         self._chrome_user_data = None
         self._chrome_port = None
 
-    def _open_playwright(self) -> bool:
+    def _open_playwright(self, *, start_url: str | None = None) -> bool:
         try:
             from playwright.sync_api import sync_playwright
         except ImportError:
@@ -515,10 +667,12 @@ class StateOfDenmarkMembershipAuth:
         self._pw_browser = None
         pages = list(self._pw_context.pages or [])
         self._pw_page = pages[0] if pages else self._pw_context.new_page()
-        self._pw_page.goto(self.login_url, wait_until="domcontentloaded")
+        self._pw_page.goto(
+            start_url or self.login_url, wait_until="domcontentloaded"
+        )
         return True
 
-    def _open_chrome_cdp(self) -> bool:
+    def _open_chrome_cdp(self, *, start_url: str | None = None) -> bool:
         candidates = _chrome_candidates()
         if not candidates:
             return False
@@ -531,7 +685,7 @@ class StateOfDenmarkMembershipAuth:
             f"--user-data-dir={user_data}",
             "--no-first-run",
             "--no-default-browser-check",
-            self.login_url,
+            start_url or self.login_url,
         ]
         try:
             proc = subprocess.Popen(
@@ -563,7 +717,8 @@ class StateOfDenmarkMembershipAuth:
         self._stop_browser()
         print(
             "State of Denmark: opening controlled browser login "
-            f"(wait up to {int(self.wait_seconds)}s; Spejder harvests cookies)"
+            f"(wait up to {int(self.wait_seconds)}s; "
+            "Spejder reads board page content after the wall)"
         )
         # Zero wait: open+wait still run (never quiet skip) but do not launch
         # a browser or raise for missing Chrome.
@@ -578,17 +733,44 @@ class StateOfDenmarkMembershipAuth:
             "(`pip install playwright && playwright install chromium`) or Chrome/Chromium"
         )
 
-    @staticmethod
-    def _harvest_permission_failure(cause: BaseException | None = None) -> RuntimeError:
-        """Raise-ready error when the browser looks logged in but harvest is blocked."""
-        # Same product language as hermetic S3/S4 harvest/permission failure.
-        err = RuntimeError(
-            "State of Denmark: harvest/permission failure "
-            "(browser looks logged in; OS blocked session harvest)"
+    def reopen_for_board_fetch(self, reopen_aid: Any = None, **kwargs: Any) -> Any:
+        """Reopen the durable profile and return a live page-content session if past wall.
+
+        Disk JSON / flag-only injectables are only a hint. If the membership
+        wall is still up, return ``None`` so sync re-enters open → wait login
+        (do not treat the aid as fetch-ready).
+        """
+        del reopen_aid
+        self._apply_open_profile_kwargs(kwargs)
+        self._stop_browser()
+        # Probe widest cleared-filters URL (product listing); land alone can
+        # still be personalized after login.
+        board_url = _search_url(None)
+        opened = self._open_playwright(start_url=board_url) or self._open_chrome_cdp(
+            start_url=board_url
         )
-        if cause is not None:
-            err.__cause__ = cause
-        return err
+        if not opened:
+            return None
+        if self._pw_context is not None:
+            url = self._playwright_page_url()
+        else:
+            url = self._chrome_cdp_page_url()
+        if not url or _url_is_membership_login(url):
+            self._stop_browser()
+            return None
+        cookies: dict[str, str] | None = None
+        try:
+            if self._pw_context is not None:
+                harvested = self._harvest_playwright()
+            else:
+                harvested = self._harvest_chrome_cdp()
+        except Exception:
+            harvested = None
+        if isinstance(harvested, dict):
+            raw = harvested.get("cookies")
+            if isinstance(raw, dict):
+                cookies = {str(k): str(v) for k, v in raw.items() if k}
+        return self._browser_content_session(cookies=cookies)
 
     def _harvest_playwright(self) -> dict[str, Any] | None:
         """Read Playwright cookies. Propagates OS/API failures (do not swallow)."""
@@ -614,7 +796,12 @@ class StateOfDenmarkMembershipAuth:
         return _session_from_cookie_map(board or mapped)
 
     def _chrome_cdp_page_url(self) -> str:
-        """Best-effort current page URL from Chrome DevTools ``/json/list``."""
+        """Best-effort current page URL from Chrome DevTools ``/json/list``.
+
+        Prefer a board-host tab that is past the membership login wall when
+        several tabs exist (restored login tabs must not win and false-None
+        a successful reopen).
+        """
         if self._chrome_port is None:
             return ""
         try:
@@ -624,19 +811,8 @@ class StateOfDenmarkMembershipAuth:
                 pages = json.loads(resp.read().decode("utf-8"))
             if not isinstance(pages, list):
                 return ""
-            board_host = (urlparse(SOD_PORTAL_BASE).hostname or "").lower()
-            fallback = ""
-            for page in pages:
-                if not isinstance(page, dict):
-                    continue
-                url = str(page.get("url") or "")
-                if not url.startswith("http"):
-                    continue
-                if not fallback:
-                    fallback = url
-                if board_host and board_host in url.lower():
-                    return url
-            return fallback
+            page_url, _ws = _cdp_pick_target(pages)
+            return page_url
         except Exception:
             return ""
 
@@ -670,12 +846,30 @@ class StateOfDenmarkMembershipAuth:
         except Exception:
             return ""
 
-    def wait_for_usable_session(self, **kwargs: Any) -> Any:
-        """Poll until usable session, wait ends, or harvest/permission failure.
+    def _browser_content_session(
+        self, *, cookies: dict[str, str] | None = None
+    ) -> dict[str, Any]:
+        """Past-wall session for product listing/detail via browser page content."""
+        session: dict[str, Any] = {
+            "past_membership_wall": True,
+            "browser_page_content": True,
+        }
+        if cookies:
+            # Optional reopen aid only — not the product HTTP fetch bridge.
+            session["cookies"] = dict(cookies)
+        if self._pw_page is not None:
+            session["browser"] = self._pw_page
+            session["page"] = self._pw_page
+        if self._chrome_port is not None:
+            session["chrome_cdp_port"] = int(self._chrome_port)
+        return session
 
-        When the page has left the membership login wall but cookie harvest is
-        unreachable or denied (OS/CDP/Playwright), raise immediately — do not
-        look like a healthy wait until the ceiling.
+    def wait_for_usable_session(self, **kwargs: Any) -> Any:
+        """Poll until past the membership wall or the wait ends.
+
+        Once the wall is cleared, return a browser page-content session even
+        when cookie harvest fails — harvest alone must not block the product
+        fetch path (ADR-0016).
         """
         del kwargs
         deadline = time.monotonic() + max(0.0, self.wait_seconds)
@@ -683,25 +877,35 @@ class StateOfDenmarkMembershipAuth:
             if self._pw_context is not None:
                 url = self._playwright_page_url()
                 left_wall = bool(url) and not _url_is_membership_login(url)
-                try:
-                    session = self._harvest_playwright()
-                except Exception as exc:
-                    if left_wall:
-                        raise self._harvest_permission_failure(exc) from exc
-                    session = None
-                if _session_is_usable(session) and left_wall:
-                    return session
+                if left_wall:
+                    cookies: dict[str, str] | None = None
+                    try:
+                        harvested = self._harvest_playwright()
+                    except Exception:
+                        harvested = None
+                    if isinstance(harvested, dict):
+                        raw = harvested.get("cookies")
+                        if isinstance(raw, dict):
+                            cookies = {
+                                str(k): str(v) for k, v in raw.items() if k
+                            }
+                    return self._browser_content_session(cookies=cookies)
             elif self._chrome_port is not None:
                 url = self._chrome_cdp_page_url()
                 left_wall = bool(url) and not _url_is_membership_login(url)
-                try:
-                    session = self._harvest_chrome_cdp()
-                except Exception as exc:
-                    if left_wall:
-                        raise self._harvest_permission_failure(exc) from exc
-                    session = None
-                if _session_is_usable(session) and left_wall:
-                    return session
+                if left_wall:
+                    cookies = None
+                    try:
+                        harvested = self._harvest_chrome_cdp()
+                    except Exception:
+                        harvested = None
+                    if isinstance(harvested, dict):
+                        raw = harvested.get("cookies")
+                        if isinstance(raw, dict):
+                            cookies = {
+                                str(k): str(v) for k, v in raw.items() if k
+                            }
+                    return self._browser_content_session(cookies=cookies)
             if self.poll_interval_sec > 0:
                 time.sleep(self.poll_interval_sec)
             else:
@@ -714,13 +918,26 @@ class StateOfDenmarkMembershipAuth:
         parent = os.path.dirname(os.path.abspath(path))
         if parent:
             os.makedirs(parent, exist_ok=True)
-        payload = session if isinstance(session, (dict, list)) else {"cookies": str(session)}
+        # Persist reopen aid only (strip live handles / in-process CDP ports).
+        payload: Any
+        if isinstance(session, dict):
+            payload = {
+                key: value
+                for key, value in session.items()
+                if key
+                not in ("browser", "page", "chrome_cdp_port", "page_content")
+            }
+        elif isinstance(session, list):
+            payload = session
+        else:
+            payload = {"cookies": str(session)}
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, indent=2, sort_keys=True)
             handle.write("\n")
         with contextlib.suppress(OSError):
             os.chmod(path, 0o600)
-        self._stop_browser()
+        # Keep the controlled browser open so listing/detail can read page
+        # content; __del__ / explicit stop closes it after sync.
 
     def __del__(self) -> None:
         with contextlib.suppress(Exception):
@@ -733,11 +950,9 @@ def fetch_listings(
     filters: Any = None,
     **kwargs: Any,
 ) -> list[dict]:
-    del kwargs
-    html_text = _fetch_html(
-        _search_url(filters if isinstance(filters, dict) else None),
-        session=session,
-    )
+    """Discover positions from the widest search via controlled browser content."""
+    search = _search_url(filters if isinstance(filters, dict) else None)
+    html_text = _html_from_browser_page(search, session=session, **kwargs)
     return _parse_listing_cards(html_text)
 
 
@@ -747,14 +962,14 @@ def enrich_detail(
     session: Any,
     **kwargs: Any,
 ) -> dict:
-    del kwargs
+    """Enrich from posting/detail page content in the controlled browser."""
     merged = dict(entry)
     detail_url = str(
         merged.get("detail_url") or merged.get("position_link") or ""
     ).strip()
     if not detail_url.startswith(("http://", "https://")):
         return merged
-    html_text = _fetch_html(detail_url, session=session)
+    html_text = _html_from_browser_page(detail_url, session=session, **kwargs)
     soup = BeautifulSoup(html_text or "", "html.parser")
     for node in soup(["script", "style", "noscript"]):
         node.decompose()
