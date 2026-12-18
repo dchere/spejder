@@ -35,7 +35,7 @@ Repository pattern — single source of truth for SQLite. Callers use Python str
 - 90-day prune exempts only `applied=1 AND (on_interview OR interview_stopped)`. Soft-hidden get no retention exemption.
 - Company Avoid / Promote / merge: flag bits + bulk Yes/No/Cancel semantics owned in [`company_catalog.md`](workflows/company_catalog.md); db implements bits and membership mutations without inventing a parallel Avoid skip path.
 - Place catalog: organic harvest via `ensure_places_from_jobs` (DISTINCT non-blank `jobs.place` only); blank/whitespace invents no rows and no placeholder names; Remote is never forced — only a literal place string creates a Remote row. Place Promote / Touched / Avoid bits in `places_flags.py` (same bit layout as companies); manual Promote sets Touched; Touched blocks untouched auto-Promote. Apply / Interview auto-Promote and Unapply idle-clear via `places_flags_auto.py` hooked from `mutations_pipeline.py` (parallel to companies). Avoid early-view on new upsert when place resolves Avoid (`mutations_upsert.py`). Merge/rename/delete/prune in `places_mutations.py`.
-- `ensure_db` must not rewrite `IT-DAY Job Portal` source labels during provider backfill.
+- `ensure_db` must not rewrite `IT-DAY Job Portal` or `State of Denmark` (`SOD_PORTAL_SOURCE`) source labels during provider backfill (`maintenance.py` portal allowlist).
 
 **Public surface (representative; full names in modules above):**
 `init_db`, `ensure_db`, `upsert_job`, `get_jobs_by_category_triage_window`, `get_viewed_today_jobs`, applied/interview/stopped getters, `get_promoted_company_keys`, `ensure_places_from_jobs`, `list_place_catalog_rows`, `resolve_place`, `get_jobs_by_place`, skill/bad-ngram CRUD, `clean_job_skills`, company merge/rename/delete/list.

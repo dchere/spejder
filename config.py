@@ -85,6 +85,7 @@ class AppConfig(BaseModel):
     career_alert_synth_max_per_host_day: int = 3
 
     itday_portal_sync_enabled: bool = True
+    state_of_denmark_portal_sync_enabled: bool = True
 
     user_skills: list[str] = Field(default_factory=list)
     unwanted_skills: list[str] = Field(default_factory=list)

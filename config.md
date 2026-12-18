@@ -52,6 +52,7 @@ Replaces dictionary profiles. Modules pass `AppConfig`, not `profile.get(...)`.
 
 **Portals:**
 - `itday_portal_sync_enabled` (default true) — Sync / serve-gui / process-inbox fetch IT-DAY listings when true.
+- `state_of_denmark_portal_sync_enabled` (default true) — Same gate for the State of Denmark membership board ([ADR-0016](docs/adr/0016-state-of-denmark-membership-portal.md)); when false that portal is neither fetched nor ingested.
 
 **Dashboard Profile editor:**
 - Editable: every `AppConfig` field except auto-written ones ([`managers/profile_editor.md`](managers/profile_editor.md)).

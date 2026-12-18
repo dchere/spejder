@@ -359,6 +359,16 @@ PROFILE_FIELD_META: dict[str, dict[str, Any]] = {
             "existing portal jobs stay in the DB."
         ),
     ),
+    "state_of_denmark_portal_sync_enabled": _field(
+        "portals",
+        "Sync State of Denmark job portal",
+        "checkbox",
+        help=(
+            "When enabled, Sync inbox / serve-gui / process-inbox fetch listings "
+            "from the State of Denmark membership careers board. Disabling skips "
+            "fetch and ingest for that portal; existing portal jobs stay in the DB."
+        ),
+    ),
     "skill_bigram_toxicity_threshold": _field(
         "auto_written", "Skill bigram toxicity threshold", "number",
         readonly=True,

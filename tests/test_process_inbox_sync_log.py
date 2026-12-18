@@ -26,6 +26,14 @@ _PROFILE_LEARNING_EMPTY = ProfileLearningResult(
     suggestions_changed=False,
 )
 
+# Hermetic: SOD defaults on; idle-patch so suites never open Chrome / wait 900s.
+_SOD_PORTAL_IDLE = {
+    "found": 0,
+    "inserted_new": 0,
+    "skipped_existing": 0,
+    "processed": 0,
+}
+
 
 def _fake_profile_learning(db_path, profile_path, *, on_stage=None):
     if on_stage is not None:
@@ -88,6 +96,12 @@ class ProcessInboxSyncLogTest(unittest.TestCase):
         )
         self._echo_patcher.start()
         self.addCleanup(self._echo_patcher.stop)
+        sod_patch = patch(
+            "spejder.workflows.inbox_workflow.sync_state_of_denmark_portal",
+            return_value=dict(_SOD_PORTAL_IDLE),
+        )
+        sod_patch.start()
+        self.addCleanup(sod_patch.stop)
 
     def tearDown(self):
         self._tmpdir.cleanup()
