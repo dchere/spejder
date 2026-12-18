@@ -59,19 +59,16 @@ def browser_profile_dir() -> str:
 def controlled_browser_tools_ready() -> bool:
     """True when optional SoD controlled-browser tools are available (detect only).
 
-    Never launches a browser. Ready when Playwright is importable or a
-    Chrome/Chromium binary is on PATH / known locations — the same choices
-    ``open_browser_login`` uses. Missing tools are SoD-only optional; callers
-    warn and skip this portal rather than hard-requiring Playwright for every
-    Spejder install.
+    Never launches a browser. Product readiness is Playwright importable —
+    Chrome/Chromium alone is not ready (would open a CDP window then fail).
+    Missing tools are SoD-only optional; callers warn and skip this portal
+    rather than hard-requiring Playwright for every Spejder install.
     """
     try:
         import playwright.sync_api  # noqa: F401
     except ImportError:
-        pass
-    else:
-        return True
-    return bool(_chrome_candidates())
+        return False
+    return True
 
 
 class MembershipSessionRejected(RuntimeError):

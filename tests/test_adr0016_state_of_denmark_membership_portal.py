@@ -13,10 +13,12 @@ login, or real Playwright/browser for the missing-tools failure path.
 
 from __future__ import annotations
 
+import builtins
 import importlib
 import inspect
 import os
 import re
+import sys
 import tempfile
 import unittest
 from contextlib import contextmanager
@@ -229,6 +231,55 @@ def _sod_browser_tools_ready_override(
     mod, name, _fn = found
     with patch.object(mod, name, return_value=ready) as _mock:
         yield mod, name
+
+
+# Old mid-flow RuntimeError when Chrome CDP is tried without Playwright
+# (must NOT be the S5 report warning — Decision 5 / product lock).
+_OLD_CHROME_FALLBACK_RUNTIMEERROR_RE = re.compile(
+    r"install\s+Playwright.+or\s+Chrome/Chromium",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+@contextmanager
+def _hermetic_chrome_without_playwright() -> Iterator[None]:
+    """Playwright import fails; ``_chrome_candidates`` still finds system Chrome.
+
+    Does not patch ``controlled_browser_tools_ready`` itself — that is the
+    product gate under test for the Chrome-without-Playwright S5 symptom.
+    """
+    sod = _sod_parser()
+    removed: dict[str, Any] = {}
+    for key in list(sys.modules):
+        if key == "playwright" or key.startswith("playwright."):
+            removed[key] = sys.modules.pop(key)
+    real_import = builtins.__import__
+
+    def _import(
+        name: str,
+        globals: Any = None,
+        locals: Any = None,
+        fromlist: Any = (),
+        level: int = 0,
+    ) -> Any:
+        if name == "playwright" or name.startswith("playwright."):
+            raise ImportError(
+                "ADR-0016 S5 hermetic: Playwright absent "
+                "(Chrome-without-Playwright symptom)"
+            )
+        return real_import(name, globals, locals, fromlist, level)
+
+    try:
+        with patch.object(
+            sod,
+            "_chrome_candidates",
+            return_value=[
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+            ],
+        ), patch("builtins.__import__", side_effect=_import):
+            yield
+    finally:
+        sys.modules.update(removed)
 
 
 def _is_missing_browser_tools_warning(text: Any) -> bool:
@@ -2194,6 +2245,159 @@ class Adr0016StateOfDenmarkPortalTest(unittest.TestCase):
                 f"{adr}: {then} — the rest of sync continues after the SoD "
                 "missing-tools path (empty-inbox run must complete past SoD; "
                 "a hard-stop after SoD must fail). "
+                f"sod_returned={sod_returned['done']!r}, "
+                f"sync_status={getattr(sync_result, 'status', None)!r}, "
+                f"stages={stage_messages!r}"
+            ),
+        )
+
+    def test_s5_failure_chrome_without_playwright_no_login_s5_warning_on_report(
+        self,
+    ) -> None:
+        """ADR-0016 S5 Failure that matters: Chrome present / Playwright
+        absent must not open login; report/dashboard shows the S5
+        missing-tools warning with workspace venv cue — not the old
+        RuntimeError string mentioning Chrome/Chromium; not terminal-only.
+        """
+        adr = "ADR-0016 S5 Failure that matters"
+        then = THEN_S5_FAILURE
+        _require_sod_browser_tools_ready(adr_label=adr, then=then)
+        # Exercise the real gate (Chrome≠ready without Playwright). setUp
+        # forces ready=True for S2–S4; stop that for this symptom.
+        if self._prereq_ready_patcher is not None:
+            self._prereq_ready_patcher.stop()
+            self._prereq_ready_patcher = None
+
+        auth = _FakeMembershipAuth(complete_login=True)
+        board = _FakeSodBoard(listings=[_listing_entry()])
+        before = _count_jobs(self.db_path)
+        sync_fn = _require_sod_sync(adr_label=adr, then=then)
+        stage_messages: list[tuple[str, str]] = []
+        captured: dict[str, Any] = {}
+        sod_returned = {"done": False}
+
+        def _drive_gui_sod(*_a: Any, **kwargs: Any) -> dict[str, object]:
+            if not bool(kwargs.get("enabled", True)):
+                return {**_ITDAY_IDLE, "skipped_disabled": True}
+            call_kw: dict[str, Any] = {
+                "enabled": True,
+                "session": None,
+                "session_rejected": True,
+                "membership_auth": auth,
+                "fetch_listings": board.fetch_listings,
+                "enrich_detail": board.enrich_detail,
+                "unattended": bool(kwargs.get("unattended", False)),
+            }
+            for key in ("on_status_message", "on_status"):
+                if key in kwargs:
+                    call_kw[key] = kwargs[key]
+            # Real controlled_browser_tools_ready under Chrome-without-Playwright.
+            with _hermetic_chrome_without_playwright():
+                result = sync_fn(self.db_path, **call_kw)
+            sod_returned["done"] = True
+            captured["stats"] = result
+            return result
+
+        context = replace(
+            self._gui_context(sod_enabled=True, adr_label=adr, then=then),
+            on_stage=lambda sid, msg: stage_messages.append((sid, msg)),
+        )
+        with patch(
+            "spejder.workflows.gui_sync.sync_itday_portal",
+            return_value=dict(_ITDAY_IDLE),
+        ), patch(
+            "spejder.workflows.gui_sync.get_jobs_for_description_triage",
+            return_value=[],
+        ), patch(
+            "spejder.workflows.gui_sync.sync_state_of_denmark_portal",
+            side_effect=_drive_gui_sod,
+        ):
+            sync_result = run_inbox_sync(context)
+
+        stats = dict(captured.get("stats") or {})
+        status_texts = _report_dashboard_status_texts(stage_messages)
+        warnings = [
+            text for text in status_texts if _is_missing_browser_tools_warning(text)
+        ]
+        old_runtime_on_report = [
+            text
+            for text in status_texts
+            if _OLD_CHROME_FALLBACK_RUNTIMEERROR_RE.search(str(text or ""))
+        ]
+
+        self.assertEqual(
+            auth.open_calls,
+            [],
+            msg=(
+                f"{adr}: {then} — without Playwright (even when system Chrome "
+                "exists), sync must not call open_browser_login / must not "
+                "open a login window "
+                f"(open_calls={auth.open_calls!r})"
+            ),
+        )
+        self.assertTrue(
+            warnings,
+            msg=(
+                f"{adr}: {then} — report/dashboard (on_status_message / report "
+                "surface) must show the S5 missing-tools warning with "
+                "source .venv/bin/activate then "
+                "pip install playwright && playwright install chromium "
+                "(or turn the State of Denmark checkbox off); not "
+                "terminal-only "
+                f"(got statuses={status_texts!r})"
+            ),
+        )
+        self.assertEqual(
+            old_runtime_on_report,
+            [],
+            msg=(
+                f"{adr}: {then} — report warning must be the S5 missing-tools "
+                "text with venv cue, not the old RuntimeError "
+                "'install Playwright … or Chrome/Chromium' "
+                f"(got old_runtime_on_report={old_runtime_on_report!r}, "
+                f"statuses={status_texts!r})"
+            ),
+        )
+        self.assertTrue(
+            bool(
+                stats.get("skipped_missing_tools")
+                or stats.get("skipped_missing_browser_tools")
+                or stats.get("skipped_sod_browser_tools")
+            ),
+            msg=(
+                f"{adr}: {then} — this portal is skipped for this run only "
+                f"(missing tools; got stats={stats!r})"
+            ),
+        )
+        self.assertFalse(
+            bool(stats.get("skipped_disabled")),
+            msg=(
+                f"{adr}: {then} — checkbox is on; skip is for missing tools, "
+                "not skipped_disabled"
+            ),
+        )
+        self.assertEqual(
+            board.fetch_calls,
+            [],
+            msg=f"{adr}: {then} — this portal is skipped for this run only",
+        )
+        self.assertEqual(
+            int(stats.get("inserted_new", 0) or 0),
+            0,
+            msg=f"{adr}: {then}",
+        )
+        self.assertEqual(
+            _count_jobs(self.db_path),
+            before,
+            msg=f"{adr}: {then}",
+        )
+        self.assertTrue(
+            sod_returned["done"]
+            and getattr(sync_result, "status", None) == "skipped"
+            and any(stage_id == "skipped" for stage_id, _msg in stage_messages),
+            msg=(
+                f"{adr}: {then} — the rest of sync continues after the SoD "
+                "Chrome-without-Playwright missing-tools path. "
                 f"sod_returned={sod_returned['done']!r}, "
                 f"sync_status={getattr(sync_result, 'status', None)!r}, "
                 f"stages={stage_messages!r}"
