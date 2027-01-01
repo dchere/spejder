@@ -12,6 +12,7 @@ from spejder.db.places_flags import (
 )
 from spejder.jobs import rescore_active_jobs
 from spejder.server.context import ServerRuntime, get_runtime
+from spejder.workflows.stated_place import catalog_names_for_place_edit
 
 router = APIRouter()
 
@@ -47,6 +48,15 @@ class PlaceAvoidRequest(BaseModel):
 
 def _error(status: int, message: str) -> JSONResponse:
     return JSONResponse(status_code=status, content={"ok": False, "error": message})
+
+
+@router.get("/api/place/matches")
+def api_place_matches(
+    q: str = Query(""),
+    runtime: ServerRuntime = Depends(get_runtime),
+):
+    matches = catalog_names_for_place_edit(runtime.db_path, q)
+    return {"ok": True, "matches": matches}
 
 
 @router.get("/api/place/promote-status")

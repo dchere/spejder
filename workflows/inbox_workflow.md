@@ -23,10 +23,10 @@ Opens `SyncRunLog` at `default_sync_log_path(report_dir)` for the run (default `
 
 **Ingest flow (ordered):**
 0. Sync IT-DAY job portal (`sync_itday_portal(..., enabled=profile.itday_portal_sync_enabled)`) — after `ensure_db` / entry transform; LLM is not required for fetch; skipped when the profile flag is false. Then State of Denmark (`sync_state_of_denmark_portal(..., enabled=profile.state_of_denmark_portal_sync_enabled, membership_auth=runtime_membership_auth())`, [ADR-0016](../docs/adr/0016-state-of-denmark-membership-portal.md); default wait `SOD_LOGIN_WAIT_SECONDS`; override with `SPEJDER_SOD_LOGIN_WAIT_SECONDS`, including intentional `0`)
-0b. When combined portal `inserted_new > 0` (IT-DAY + State of Denmark), run company+title dedupe (`run_cross_source_dedupe`) so portal duplicates of existing LinkedIn/Jobindex rows merge before inbox ingest
+0b. When combined portal `inserted_new > 0` (IT-DAY + State of Denmark), run position merge (`run_cross_source_dedupe`; title + company + Places catalog identity; skip empty or `unknown`; [ADR-0019](../docs/adr/0019-position-merge-title-company-place-identity.md)) so portal duplicates of existing LinkedIn/Jobindex rows merge before inbox ingest
 1. Ingest docs + inbox cleanup (docs may be empty when continuing for portal/backfill)
 2. Generate missing descriptions (triage SELECT + live mid-batch scope re-check before page/LLM)
-3. Materialize skills (+ live mid-batch scope re-check; conditional rescore on skill change in active scope)
+3. Materialize skills when skills are missing or place is empty (+ live mid-batch scope re-check; leftover blank and new empty same find-place path; `unknown` not retried; rescore after that pass; [ADR-0018](../docs/adr/0018-stated-place-detection-and-edit.md)); then position merge again ([ADR-0019](../docs/adr/0019-position-merge-title-company-place-identity.md))
 3b. Learn skill patterns from applied/relevant positions
 3c. Shared skill hygiene (`run_skill_hygiene_stages`): same contract as GUI sync — blocked DB cleanup + rescore → stale low-share cleanup + rescore → bad-cloud seed + threshold recalibrate; stages `blocked_skills` / `stale_skills` / `bad_cloud`; `save_profile` when `profile_dirty` (no dashboard queue)
 3d. Shared profile keyword learning (`run_profile_keyword_learning`): stage `profile_learning`; wraps `update_profile_from_db_signals` (learned keywords / missing skills); prints `Profile learning: labeled=…`

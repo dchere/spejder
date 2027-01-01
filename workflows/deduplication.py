@@ -3,6 +3,20 @@ from spejder.db import ensure_db
 from spejder.jobs import merge_duplicate_positions
 
 
+def run_merge_after_skills_place_pass(
+    db_path: str,
+    *,
+    log_prefix: str = "Job dedupe complete after skills and place pass",
+    include_db: bool = False,
+) -> dict[str, int]:
+    """Position merge again after the skills loop has tried empty place."""
+    return run_cross_source_dedupe(
+        db_path,
+        log_prefix=log_prefix,
+        include_db=include_db,
+    )
+
+
 def run_cross_source_dedupe(
     db_path: str,
     *,

@@ -54,9 +54,12 @@ def _auto_promote_for_place_raw(db_path: str, place_raw: str) -> None:
     text = (place_raw or "").strip()
     if not text:
         return
+    from .places import is_unknown_place
     from .places_flags import ensure_place_for_raw
     from .places_flags_auto import auto_promote_if_untouched
 
+    if is_unknown_place(text):
+        return
     place_id = ensure_place_for_raw(db_path, text)
     if place_id is not None:
         auto_promote_if_untouched(db_path, place_id)

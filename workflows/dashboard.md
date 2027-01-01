@@ -17,7 +17,7 @@ Requires `serve-gui`. **Tabs:** Relevant / Not relevant = unviewed only; viewed 
 
 **Companies Merge:** multi-select Merge (≥2) opens the Companies-tab merge modal with a display-name field (default = first of job-count-DESC candidates); dismiss before submit only; `POST /api/company/merge` then rebuild reload. Full merge/Promote identity rules: [`company_catalog.md`](company_catalog.md).
 
-**Places tab:** Companies-pattern catalog (`btn-places` / `panel-places`); SSR table via `dashboard_places_table.py` with columns Promote, Avoid, Action, Place, Added, Jobs (stats), …, Aliases. Organic rows from non-blank place strings; blank invents none; Remote not forced. Promote / Avoid / Merge / Rename / Delete handlers and Yes/No/Cancel + merge modals are inlined in `dashboard.html` (APIs under `/api/place/*`). Outcome: [ADR-0015](../docs/adr/0015-places-catalog-like-companies.md); workflow: [`place_catalog.md`](place_catalog.md).
+**Places tab:** Companies-pattern catalog (`btn-places` / `panel-places`); SSR table via `dashboard_places_table.py` with columns Promote, Avoid, Action, Place, Added, Jobs (stats), …, Aliases. Organic rows from non-blank place strings other than leftover blank; blank invents none and does not join `unknown`; stored `unknown` is a catalog row with Promote and Avoid off; Remote not forced. Promote / Avoid / Merge / Rename / Delete handlers and Yes/No/Cancel + merge modals are inlined in `dashboard.html` (APIs under `/api/place/*`). Outcome: [ADR-0015](../docs/adr/0015-places-catalog-like-companies.md); place-only job edit: [ADR-0018](../docs/adr/0018-stated-place-detection-and-edit.md); workflow: [`place_catalog.md`](place_catalog.md). When stored place is `unknown`, the job card shows **Edit place**: the operator catalog-selects or types, aliases are compared and names shown (`GET /api/place/matches`), then confirms (`POST /api/job/place`). Chrome lives in `dashboard_card_place.py` and `templates/partials/dashboard_job_place_edit*`.
 
 **Promote / Avoid:** **Promote** drives the applied-company relevance bonus (user-touched when the operator overrides). **Avoid** toggle shows Yes / No / Cancel (bulk-viewed dialog; early viewed only — no soft-hide / no Avoid score penalty). Owned outcome: [`company_catalog.md`](company_catalog.md). Place Promote/Avoid mirror the same pattern (Places tab wired).
 
@@ -29,7 +29,7 @@ Requires `serve-gui`. **Tabs:** Relevant / Not relevant = unviewed only; viewed 
 
 **Submodules:**
 - `dashboard_records.py` — `build_dashboard_record`, `build_viewed_today_dashboard_records` (re-exported from `dashboard.py`).
-- `dashboard.py` — `coalesce_rebuild_reasons`, `populate_missing_dashboard_skills`, `DashboardRebuildQueue` (`queue` / `start_worker` / `rebuild` / `is_idle` / `wait_until_idle`).
+- `dashboard.py` — `coalesce_rebuild_reasons`, `populate_missing_dashboard_skills` (skills loop when skills are missing or place is empty; leftover blank and new empty same find-place path; `unknown` not retried; rescore after that pass; [ADR-0018](../docs/adr/0018-stated-place-detection-and-edit.md)), `DashboardRebuildQueue` (`queue` / `start_worker` / `rebuild` / `is_idle` / `wait_until_idle`).
 
 **Pointers (not restated here):**
 - Triage SQL / soft-hide / `updated_at` parity: [`db.md`](../db.md) (`get_jobs_by_category_triage_window`, badge counts).

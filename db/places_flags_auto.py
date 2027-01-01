@@ -47,9 +47,13 @@ def auto_promote_if_untouched(db_path: str, place_id: int) -> bool:
     try:
         cur = conn.cursor()
         ensure_places_schema(cur)
-        cur.execute("SELECT flags FROM places WHERE id=?", (pid,))
+        cur.execute("SELECT flags, display_name FROM places WHERE id=?", (pid,))
         row = cur.fetchone()
         if row is None:
+            return False
+        from .places import is_unknown_place
+
+        if is_unknown_place(str(row[1] or "")):
             return False
         flags = int(row[0] or 0)
         if place_has_flag(flags, PLACE_FLAG_PROMOTE_TOUCHED):

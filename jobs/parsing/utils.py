@@ -309,43 +309,9 @@ def pick_jobindex_title(
 
 
 def merge_jobindex_place(title: str, listing_place: str) -> str:
-    _, parsed_place = split_title_trailing_i_place(title)
-    parsed_place = str(parsed_place or "").strip()
-    listing_clean = str(listing_place or "").strip(" -|:")
-    if not parsed_place:
-        return listing_clean
-    if not listing_clean:
-        return parsed_place
-
-    if " or " in listing_clean or "/" in listing_clean:
-        return listing_clean
-
-    city = parsed_place
-    parsed_district = ""
-    district_match = re.match(r"^(?P<city>.+?)\s*\((?P<district>[^)]+)\)$", parsed_place)
-    if district_match:
-        city = (district_match.group("city") or "").strip()
-        parsed_district = (district_match.group("district") or "").strip()
-
-    city_start = re.compile(
-        rf"^{re.escape(city)}\b",
-        flags=re.IGNORECASE,
-    )
-    if city_start.match(listing_clean):
-        return listing_clean
-
-    listing_candidate = listing_clean
-    trailing_postcode = _JOBINDEX_TRAILING_POSTCODE_PLACE_RE.search(listing_clean)
-    if trailing_postcode:
-        listing_candidate = trailing_postcode.group(1).strip()
-    listing_district = _JOBINDEX_POSTCODE_PREFIX_RE.sub("", listing_candidate).strip()
-    if not listing_district:
-        return parsed_place
-    if parsed_district:
-        return parsed_place
-    if _normalize_jobindex_text(listing_district) == _normalize_jobindex_text(city):
-        return parsed_place
-    return f"{city} {listing_district}".strip()
+    """Keep listing place; do not guess city from the title (ADR-0018)."""
+    del title
+    return str(listing_place or "").strip(" -|:")
 
 
 def peel_jobindex_i_city_trailing_district(title: str) -> tuple[str, str]:

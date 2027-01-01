@@ -1,10 +1,18 @@
 """Tests for job place resolution and Danfoss page extraction."""
 
+import os
+import tempfile
 import unittest
 
+from fastapi.testclient import TestClient
+
+from spejder.config import AppConfig
+from spejder.db import ensure_db, upsert_job
+from spejder.db.connection import _connect
 from spejder.jobs.parsing.platforms import _extract_jobindex_entries_by_link
 from spejder.jobs.parsing.utils import merge_jobindex_place, pick_jobindex_title
 from spejder.parsers.web_parser import _extract_place_from_page_text
+from spejder.server import create_app
 from spejder.workflows.job_text_enrichment import _resolve_title_and_place
 
 JOBINDEX_EGAA_TITLE = (
@@ -164,13 +172,13 @@ JOBINDEX_R13933806_TITLE_PLACE_ONLY_HTML = f"""
 
 
 class ResolveTitleAndPlaceTests(unittest.TestCase):
-    def test_splits_title_when_place_missing(self):
+    def test_does_not_guess_place_from_dash_title(self):
         title, place = _resolve_title_and_place(
             "Senior Engineer - Reynosa, MEX",
             "",
         )
-        self.assertEqual(title, "Senior Engineer")
-        self.assertEqual(place, "Reynosa, MEX")
+        self.assertEqual(title, "Senior Engineer - Reynosa, MEX")
+        self.assertEqual(place, "")
 
     def test_keeps_existing_place(self):
         title, place = _resolve_title_and_place(
@@ -180,23 +188,22 @@ class ResolveTitleAndPlaceTests(unittest.TestCase):
         self.assertEqual(title, "Senior Engineer - Reynosa, MEX")
         self.assertEqual(place, "Copenhagen")
 
-    def test_does_not_split_hyphenated_role_prefix(self):
+    def test_does_not_guess_place_from_title_suffix(self):
         title, place = _resolve_title_and_place(JOBINDEX_EGAA_TITLE, "")
-        self.assertEqual(place, "Aarhus (Egå)")
-        self.assertNotIn("sundhedsassistent", place)
-        self.assertTrue(title.startswith("Social- og"))
+        self.assertEqual(title, JOBINDEX_EGAA_TITLE)
+        self.assertEqual(place, "")
 
-    def test_extracts_trailing_i_city_suffix(self):
+    def test_does_not_extract_trailing_i_city_from_title(self):
         title, place = _resolve_title_and_place(
             "Plejehjemsassistent søges til aftenhold i Odense",
             "",
         )
         self.assertEqual(title, "Plejehjemsassistent søges til aftenhold i Odense")
-        self.assertEqual(place, "Odense")
+        self.assertEqual(place, "")
 
 
 class JobindexPlaceExtractionTests(unittest.TestCase):
-    def test_jobindex_extracts_place_from_title_suffix(self):
+    def test_jobindex_does_not_guess_place_from_title_suffix(self):
         html = f"""<table><tr><td>
 <a href="https://www.jobindex.dk/jobannonce/r13854231">{JOBINDEX_EGAA_TITLE}</a>
 Attrives
@@ -205,29 +212,33 @@ PUBLISHED: 10-06-2026
 </td></tr></table>"""
         entries = _extract_jobindex_entries_by_link(html)
         entry = entries["https://www.jobindex.dk/jobannonce/r13854231"]
-        self.assertEqual(entry["place"], "Aarhus (Egå)")
+        self.assertEqual(entry["place"], "")
 
     def test_jobindex_two_anchor_prefers_title_over_company_anchor_h1675831(self):
         entries = _extract_jobindex_entries_by_link(JOBINDEX_H1675831_HTML)
         entry = entries["https://www.jobindex.dk/jobannonce/h1675831"]
         self.assertEqual(entry["title"], "Studentermedhjælper til IT i Aarhus")
         self.assertEqual(entry["company"], "Knorr-Bremse Rail Systems Denmark ApS")
-        self.assertEqual(entry["place"], "Aarhus Tranbjerg J")
+        self.assertEqual(entry["place"], "8260 Tranbjerg J")
 
     def test_jobindex_single_company_anchor_uses_compact_fallback_h1675831(self):
         entries = _extract_jobindex_entries_by_link(JOBINDEX_H1675831_SINGLE_ANCHOR_HTML)
         entry = entries["https://www.jobindex.dk/jobannonce/h1675831"]
-        self.assertEqual(entry["title"], "Studentermedhjælper til IT i Aarhus")
+        self.assertEqual(
+            entry["title"], "Studentermedhjælper til IT i Aarhus 8260 Tranbjerg J"
+        )
         self.assertEqual(entry["company"], "Knorr-Bremse Rail Systems Denmark ApS")
-        self.assertEqual(entry["place"], "Aarhus Tranbjerg J")
+        self.assertEqual(entry["place"], "8260 Tranbjerg J")
 
     def test_jobindex_single_anchor_no_postcode_h1675831(self):
         entries = _extract_jobindex_entries_by_link(
             JOBINDEX_H1675831_SINGLE_ANCHOR_NO_POSTCODE_HTML
         )
         entry = entries["https://www.jobindex.dk/jobannonce/h1675831"]
-        self.assertEqual(entry["title"], "Studentermedhjælper til IT i Aarhus")
-        self.assertEqual(entry["place"], "Aarhus Tranbjerg J")
+        self.assertEqual(
+            entry["title"], "Studentermedhjælper til IT i Aarhus Tranbjerg J"
+        )
+        self.assertEqual(entry["place"], "Tranbjerg J")
 
     def test_jobindex_two_anchor_prefers_title_over_company_anchor_h1675711(self):
         entries = _extract_jobindex_entries_by_link(JOBINDEX_H1675711_HTML)
@@ -239,7 +250,7 @@ PUBLISHED: 10-06-2026
     def test_jobindex_single_company_anchor_uses_compact_fallback_h1675711(self):
         entries = _extract_jobindex_entries_by_link(JOBINDEX_H1675711_SINGLE_ANCHOR_HTML)
         entry = entries["https://www.jobindex.dk/jobannonce/h1675711"]
-        self.assertEqual(entry["title"], "Patent Paralegal")
+        self.assertEqual(entry["title"], "Patent Paralegal Aarhus or Copenhagen")
         self.assertEqual(entry["company"], "Vestas Wind Systems A/S")
         self.assertEqual(entry["place"], "Aarhus or Copenhagen")
 
@@ -346,12 +357,12 @@ class JobindexTitlePickTests(unittest.TestCase):
 
 
 class JobindexPlaceMergeTests(unittest.TestCase):
-    def test_merges_city_with_postcode_district(self):
+    def test_does_not_guess_city_from_title_for_postcode_district(self):
         place = merge_jobindex_place(
             "Studentermedhjælper til IT i Aarhus",
             "8260 Tranbjerg J",
         )
-        self.assertEqual(place, "Aarhus Tranbjerg J")
+        self.assertEqual(place, "8260 Tranbjerg J")
 
     def test_keeps_multi_location_listing(self):
         place = merge_jobindex_place(
@@ -367,12 +378,12 @@ class JobindexPlaceMergeTests(unittest.TestCase):
         )
         self.assertEqual(place, "Aarhus Tranbjerg J")
 
-    def test_keeps_title_district_when_already_present(self):
+    def test_does_not_guess_title_district_when_listing_has_postcode(self):
         place = merge_jobindex_place(
             JOBINDEX_EGAA_TITLE,
             "8250 Egå",
         )
-        self.assertEqual(place, "Aarhus (Egå)")
+        self.assertEqual(place, "8250 Egå")
 
 
 class DanfossPlaceExtractionTests(unittest.TestCase):
@@ -401,6 +412,100 @@ class DanfossPlaceExtractionTests(unittest.TestCase):
             page_text,
         )
         self.assertEqual(place, "Mountain Home, AR, US")
+
+    def test_arbejdssted_stops_before_rest_of_posting(self):
+        place = _extract_place_from_page_text(
+            "https://example.com/job",
+            "Arbejdssted: Tilst Apply now for this exciting role in the team.",
+        )
+        self.assertEqual(place, "Tilst")
+
+    def test_job_location_stops_before_full_time_and_apply(self):
+        place = _extract_place_from_page_text(
+            "https://example.com/job",
+            "Job Location: Odense Full time hybrid Apply here today.",
+        )
+        self.assertEqual(place, "Odense")
+
+    def test_arbejdssted_stops_before_danish_vi_soger(self):
+        place = _extract_place_from_page_text(
+            "https://example.com/job",
+            "Arbejdssted: Tilst Vi søger en softwareudvikler til vores team.",
+        )
+        self.assertEqual(place, "Tilst")
+
+    def test_arbejdssted_stops_before_ansaettelsestype(self):
+        place = _extract_place_from_page_text(
+            "https://example.com/job",
+            "Arbejdssted: Tilst. Ansættelsestype: Fuldtid. Om stillingen: byggeri.",
+        )
+        self.assertEqual(place, "Tilst")
+
+    def test_kontorlokation_stops_before_om_jobbet(self):
+        place = _extract_place_from_page_text(
+            "https://example.com/job",
+            "Kontorlokation(er): Aarhus Om jobbet Vi er et internationalt team.",
+        )
+        self.assertEqual(place, "Aarhus")
+
+    def test_arbejdssted_keeps_multi_office_stated_string(self):
+        place = _extract_place_from_page_text(
+            "https://example.com/job",
+            "Arbejdssted: Copenhagen, Aarhus, Aalborg Apply now",
+        )
+        self.assertEqual(place, "Copenhagen, Aarhus, Aalborg")
+
+
+class PlaceMatchesGetTests(unittest.TestCase):
+    def test_get_place_matches_does_not_harvest_catalog_rows(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db_path = os.path.join(tmp.name, "jobs.db")
+        ensure_db(db_path)
+        upsert_job(
+            db_path,
+            {
+                "source": "Test",
+                "company": "Acme",
+                "title": "Engineer",
+                "place": "Skanderborg",
+                "position_link": "https://example.com/job/skan",
+                "raw_text": "raw",
+            },
+        )
+        conn = _connect(db_path)
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT COUNT(*) FROM places")
+            before = int(cur.fetchone()[0])
+        finally:
+            conn.close()
+        self.assertEqual(before, 0)
+
+        app = create_app(
+            db_path=db_path,
+            profile_path=os.path.join(tmp.name, "profile.json"),
+            runtime_profile=AppConfig(),
+            model_path="",
+            report_dir=tmp.name,
+            get_title_translation_llm=lambda: None,
+            persist_runtime_profile=lambda: None,
+            reload_runtime_profile=lambda: None,
+            queue_dashboard_rebuild=lambda reason="": None,
+            cli_verbose=False,
+        )
+        response = TestClient(app).get("/api/place/matches", params={"q": "skan"})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json().get("ok"))
+
+        conn = _connect(db_path)
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT COUNT(*) FROM places")
+            after = int(cur.fetchone()[0])
+        finally:
+            conn.close()
+        self.assertEqual(after, 0)
 
 
 if __name__ == "__main__":

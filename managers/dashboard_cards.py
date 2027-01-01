@@ -8,6 +8,7 @@ from typing import Any, Optional
 from spejder.core import MANUAL_APPLIED_RAW_MARKER
 from spejder.extractors.skill_extractor import _normalize_skill_name
 
+from .dashboard_card_place import render_job_place_line
 from .dashboard_templates import jinja_env
 
 # Corner overlay class names and tooltip titles (shared with dashboard_card_corners.css).
@@ -106,7 +107,6 @@ def _render_html_from_items(items, out_html: str, title: str):
         company = html_lib.escape(str(item.get("company", "")))
         role = html_lib.escape(str(item.get("title", "")))
         title_english_html = spejder.workflows._render_title_english_line(item)
-        place = html_lib.escape(str(item.get("place", "")))
         work_type = html_lib.escape(str(item.get("work_type", "Unknown")))
         description = html_lib.escape(str(item.get("description", "")))
         skills_text = str(item.get("skills", ""))
@@ -122,7 +122,7 @@ def _render_html_from_items(items, out_html: str, title: str):
         )
         card_class = "card easy-apply-card" if is_easy_apply else "card"
 
-        place_line = f"<p><strong>Place:</strong> {place}</p>" if place else ""
+        place_line = render_job_place_line(str(item.get("place", "")), 0, editable=False)
         cards.append(
             f"""
             <article class="{card_class}">
@@ -177,7 +177,6 @@ def _build_job_cards(
             company_html = company
         role = html_lib.escape(str(item.get("title", "")))
         title_english_html = spejder.workflows._render_title_english_line(item)
-        place = html_lib.escape(str(item.get("place", "")))
         work_type = html_lib.escape(str(item.get("work_type", "Unknown")))
         description = html_lib.escape(str(item.get("description", "")))
         skills_text = str(item.get("skills", ""))
@@ -286,7 +285,7 @@ def _build_job_cards(
             </div>
             """.strip()
 
-        place_line = f"<p><strong>Place:</strong> {place}</p>" if place else ""
+        place_line = render_job_place_line(str(item.get("place", "")), job_id)
         applied_date_span = ""
         if card_panel in ("applied", "interview", "stopped") or is_applied:
             applied_date = _format_applied_date(str(item.get("applied_at", "") or ""))

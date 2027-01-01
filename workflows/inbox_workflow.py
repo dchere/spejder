@@ -11,7 +11,10 @@ from spejder.llm import LocalLLM
 from spejder.parsers import email_parser
 from spejder.parsers.state_of_denmark_portal import runtime_membership_auth
 from spejder.workflows.company_catalog import run_empty_company_prune
-from spejder.workflows.deduplication import run_cross_source_dedupe
+from spejder.workflows.deduplication import (
+    run_cross_source_dedupe,
+    run_merge_after_skills_place_pass,
+)
 from spejder.workflows.inbox_report import (
     summarize_relevant_jobs_for_inbox,
     write_inbox_dashboard_report,
@@ -287,6 +290,10 @@ def process_inbox(inbox: str = None, db: str = None, profile: str = None, model:
             progress_label="",
             on_progress=_on_skills_progress,
             eta_store_path=skills_eta_store_path(db_path),
+        )
+        run_merge_after_skills_place_pass(
+            db_path,
+            log_prefix="process-inbox: post-skills place merge",
         )
 
         relevant_jobs = get_relevant_jobs(db_path, limit=limit)

@@ -98,47 +98,58 @@ class PositionDedupeKeyTest(unittest.TestCase):
     def test_same_key_across_sources(self):
         company = "Cernel"
         title = "Product Operator"
-        expected = "cernel|productoperator"
-        self.assertEqual(_position_dedupe_key(company, title), expected)
+        expected = "cernel|productoperator|aarhus"
+        self.assertEqual(_position_dedupe_key(company, title, "Aarhus"), expected)
         self.assertEqual(
-            _position_dedupe_key(company, title),
-            _position_dedupe_key(company, title),
+            _position_dedupe_key(company, title, "Aarhus"),
+            _position_dedupe_key(company, title, "Aarhus"),
         )
         self.assertEqual(
-            _position_dedupe_key("Cernel A/S", "Product Operator"),
+            _position_dedupe_key("Cernel A/S", "Product Operator", "Aarhus"),
             expected,
         )
 
     def test_same_key_for_abbreviated_title_and_gender_marker(self):
-        expected = "danfoss|seniorembeddedsoftwareengineer"
+        expected = "danfoss|seniorembeddedsoftwareengineer|nordborgdnk"
         self.assertEqual(
-            _position_dedupe_key("Danfoss", "Senior Embedded SW Engineer"),
+            _position_dedupe_key(
+                "Danfoss", "Senior Embedded SW Engineer", "Nordborg, DNK"
+            ),
             expected,
         )
         self.assertEqual(
-            _position_dedupe_key("Danfoss", "Senior Embedded Software Engineer (m/f/d)"),
+            _position_dedupe_key(
+                "Danfoss",
+                "Senior Embedded Software Engineer (m/f/d)",
+                "Nordborg, DNK",
+            ),
             expected,
         )
         self.assertEqual(
-            _position_dedupe_key("Danfoss", "Sr. Embedded SW Engineer"),
+            _position_dedupe_key("Danfoss", "Sr. Embedded SW Engineer", "Nordborg, DNK"),
             expected,
         )
 
     def test_same_key_for_vitrolife_company_and_title_variants(self):
-        expected = "vitrolife|seniorsoftwareengineer"
+        expected = "vitrolife|seniorsoftwareengineer|aarhus"
         self.assertEqual(
-            _position_dedupe_key("Vitrolife Group", "Senior Software Engineer, Aarhus"),
+            _position_dedupe_key(
+                "Vitrolife Group", "Senior Software Engineer, Aarhus", "Aarhus"
+            ),
             expected,
         )
         self.assertEqual(
             _position_dedupe_key(
                 "Vitrolife & Igenomix Brasil, part of Vitrolife Group",
                 "Senior Software Engineer, Aarhus",
+                "Aarhus",
             ),
             expected,
         )
         self.assertEqual(
-            _position_dedupe_key("Vitrolife A/S", "Senior Software Engineer"),
+            _position_dedupe_key(
+                "Vitrolife A/S", "Senior Software Engineer", "Aarhus"
+            ),
             expected,
         )
         self.assertEqual(
@@ -147,7 +158,7 @@ class PositionDedupeKeyTest(unittest.TestCase):
                 "Senior Software Engineer, Glostrup",
                 place="Glostrup",
             ),
-            expected,
+            "vitrolife|seniorsoftwareengineer|glostrup",
         )
 
     def test_unicode_danish_city_normalization(self):
@@ -162,8 +173,10 @@ class PositionDedupeKeyTest(unittest.TestCase):
 
     def test_part_of_requires_word_boundary(self):
         self.assertNotEqual(
-            _position_dedupe_key("Counterpart of Vitrolife Group", "Engineer"),
-            _position_dedupe_key("Vitrolife Group", "Engineer"),
+            _position_dedupe_key(
+                "Counterpart of Vitrolife Group", "Engineer", "Aarhus"
+            ),
+            _position_dedupe_key("Vitrolife Group", "Engineer", "Aarhus"),
         )
 
     def test_part_of_at_phrase_boundary_canonicalizes_parent(self):
@@ -173,11 +186,9 @@ class PositionDedupeKeyTest(unittest.TestCase):
             expected,
         )
 
-    def test_allowlist_cities_merge_when_place_empty(self):
-        self.assertEqual(
-            _position_dedupe_key("Acme", "Engineer, Copenhagen"),
-            _position_dedupe_key("Acme", "Engineer, Odense"),
-        )
+    def test_empty_place_skips_dedupe_key(self):
+        self.assertEqual(_position_dedupe_key("Acme", "Engineer, Copenhagen"), "")
+        self.assertEqual(_position_dedupe_key("Acme", "Engineer, Odense"), "")
 
     def test_strip_city_when_matches_place_not_on_allowlist(self):
         self.assertEqual(
@@ -192,10 +203,8 @@ class PositionDedupeKeyTest(unittest.TestCase):
         )
 
     def test_no_strip_non_allowlist_city_without_place(self):
-        self.assertNotEqual(
-            _position_dedupe_key("Acme", "Engineer, Glostrup"),
-            _position_dedupe_key("Acme", "Engineer"),
-        )
+        self.assertEqual(_position_dedupe_key("Acme", "Engineer, Glostrup"), "")
+        self.assertEqual(_position_dedupe_key("Acme", "Engineer"), "")
 
     def test_allowlist_city_not_stripped_when_place_differs(self):
         self.assertNotEqual(
@@ -211,8 +220,8 @@ class PositionDedupeKeyTest(unittest.TestCase):
 
     def test_engineer_mechanical_not_deduped_with_engineer(self):
         self.assertNotEqual(
-            _position_dedupe_key("Acme", "Engineer"),
-            _position_dedupe_key("Acme", "Engineer, Mechanical"),
+            _position_dedupe_key("Acme", "Engineer", "Aarhus"),
+            _position_dedupe_key("Acme", "Engineer, Mechanical", "Aarhus"),
         )
 
 
@@ -286,6 +295,7 @@ class MergeDuplicatePositionsTest(unittest.TestCase):
                 position_link="http://jobs.danfoss.com/job/Senior-Embedded-SW-Engineer/47123-en_GB",
                 source="Danfoss",
                 raw_text="Older alert anchor text",
+                place="Nordborg, DNK",
                 created_at=_utc_iso(-3600),
             )
             duplicate_id = _insert_job_row(
@@ -321,6 +331,7 @@ class MergeDuplicatePositionsTest(unittest.TestCase):
                 position_link="https://www.linkedin.com/jobs/view/1",
                 source="LinkedIn",
                 raw_text="LinkedIn snippet",
+                place="Aarhus",
                 created_at=_utc_iso(-7200),
             )
             _insert_job_row(
@@ -330,6 +341,7 @@ class MergeDuplicatePositionsTest(unittest.TestCase):
                 position_link="https://www.jobindex.dk/jobannonce/r1",
                 source="Jobindex",
                 raw_text="Jobindex snippet",
+                place="Aarhus",
                 created_at=_utc_iso(-3600),
             )
 
@@ -412,7 +424,9 @@ class UpsertPositionDedupeTest(unittest.TestCase):
                 },
             )
 
-            self.assertFalse(is_new)
+            self.assertTrue(is_new)
+            self.assertEqual(_count_jobs(db_path), 2)
+            merge_duplicate_positions(db_path)
             self.assertEqual(_count_jobs(db_path), 1)
             conn = sqlite3.connect(db_path)
             try:
@@ -460,12 +474,10 @@ class UpsertPositionDedupeTest(unittest.TestCase):
                     "source": "LinkedIn",
                 },
             )
-            for index, payload in enumerate(variants):
-                is_new = upsert_job(db_path, payload)
-                if index == 0:
-                    self.assertTrue(is_new)
-                else:
-                    self.assertFalse(is_new)
+            for payload in variants:
+                self.assertTrue(upsert_job(db_path, payload))
+            self.assertEqual(_count_jobs(db_path), 3)
+            merge_duplicate_positions(db_path)
             self.assertEqual(_count_jobs(db_path), 1)
 
 

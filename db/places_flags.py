@@ -116,17 +116,20 @@ def get_promoted_place_keys(db_path: str) -> set[str]:
         ensure_places_schema(cur)
         cur.execute(
             """
-            SELECT pa.alias_key
+            SELECT pa.alias_key, p.display_name
             FROM place_aliases pa
             JOIN places p ON p.id = pa.place_id
             WHERE (COALESCE(p.flags, 0) & ?) != 0
             """,
             (PLACE_FLAG_PROMOTE,),
         )
+        from .places import is_unknown_place
+
         return {
             str(alias_key)
-            for (alias_key,) in cur.fetchall()
+            for alias_key, display_name in cur.fetchall()
             if str(alias_key or "").strip()
+            and not is_unknown_place(str(display_name or ""))
         }
     finally:
         conn.close()
@@ -145,15 +148,24 @@ def set_place_promote(
     pid = int(place_id)
     if pid <= 0:
         raise ValueError("place_id is required")
+    from .places import is_unknown_place
+
     conn = _connect(db_path)
     try:
         cur = conn.cursor()
         ensure_places_schema(cur)
-        cur.execute("SELECT flags FROM places WHERE id=?", (pid,))
+        cur.execute("SELECT flags, display_name FROM places WHERE id=?", (pid,))
         row = cur.fetchone()
         if row is None:
             raise ValueError(f"place_id not found: {pid}")
         flags = int(row[0] or 0)
+        if is_unknown_place(str(row[1] or "")):
+            return {
+                "place_id": pid,
+                "promote": False,
+                "touched": place_has_flag(flags, PLACE_FLAG_PROMOTE_TOUCHED),
+                "changed": False,
+            }
         new_flags = with_flag(flags, PLACE_FLAG_PROMOTE, bool(promote))
         if touch:
             new_flags = with_flag(new_flags, PLACE_FLAG_PROMOTE_TOUCHED, True)
@@ -204,17 +216,27 @@ def set_place_avoid(
     pid = int(place_id)
     if pid <= 0:
         raise ValueError("place_id is required")
+    from .places import is_unknown_place
+
     avoid_on = bool(avoid)
     do_bulk = bool(bulk)
     conn = _connect(db_path)
     try:
         cur = conn.cursor()
         ensure_places_schema(cur)
-        cur.execute("SELECT flags FROM places WHERE id=?", (pid,))
+        cur.execute("SELECT flags, display_name FROM places WHERE id=?", (pid,))
         row = cur.fetchone()
         if row is None:
             raise ValueError(f"place_id not found: {pid}")
         flags = int(row[0] or 0)
+        if is_unknown_place(str(row[1] or "")):
+            return {
+                "place_id": pid,
+                "avoid": False,
+                "bulk": do_bulk,
+                "jobs_updated": 0,
+                "changed": False,
+            }
         new_flags = with_flag(flags, PLACE_FLAG_AVOID, avoid_on)
         flag_changed = new_flags != flags
         jobs_updated = 0

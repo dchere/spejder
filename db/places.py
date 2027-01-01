@@ -10,9 +10,17 @@ from .connection import _connect
 from .deduplication_utils import _fold_danish_chars, _normalize_title_key
 
 
+UNKNOWN_PLACE_DISPLAY = "unknown"
+
+
 def place_alias_key(raw: str) -> str:
     """alias_key for place strings: fold Danish, then alphanumeric-only lower."""
     return _normalize_title_key(_fold_danish_chars(raw or ""))
+
+
+def is_unknown_place(raw: str) -> bool:
+    """True for the catalog leak row `unknown`, not leftover blank."""
+    return (raw or "").strip().lower() == UNKNOWN_PLACE_DISPLAY
 
 
 @dataclass(frozen=True)
@@ -117,6 +125,17 @@ def resolve_place(db_path: str, raw: str) -> PlaceRef:
         conn.close()
 
 
+def place_for_operator_edit(db_path: str, raw: str) -> str:
+    """Catalog select or type-in: agreed display name when catalogued, else typed."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    ref = resolve_place(db_path, text)
+    if ref.catalogued and str(ref.display_name or "").strip():
+        return str(ref.display_name).strip()
+    return text
+
+
 def _insert_alias(cur, place_id: int, alias_raw: str, alias_key: str, now: str) -> bool:
     """Insert alias if alias_key is free. Returns True when inserted."""
     if not alias_key:
@@ -196,6 +215,42 @@ def ensure_places_from_jobs(db_path: str) -> int:
             created += 1
         conn.commit()
         return created
+    finally:
+        conn.close()
+
+
+def list_place_alias_search_rows(db_path: str, *, bootstrap: bool = True) -> list[dict]:
+    """Alias strings plus display/flags for whole-alias fallback search.
+
+    ``bootstrap=False`` reads existing catalog rows only (safe for GET).
+    """
+    if bootstrap:
+        ensure_places_from_jobs(db_path)
+    conn = _connect(db_path)
+    try:
+        cur = conn.cursor()
+        ensure_places_schema(cur)
+        cur.execute(
+            """
+            SELECT p.id, p.display_name, COALESCE(p.flags, 0), pa.alias_raw
+            FROM place_aliases pa
+            JOIN places p ON p.id = pa.place_id
+            """
+        )
+        rows: list[dict] = []
+        for place_id, display_name, flags, alias_raw in cur.fetchall():
+            alias = str(alias_raw or "").strip()
+            if not alias:
+                continue
+            rows.append(
+                {
+                    "place_id": int(place_id),
+                    "display_name": str(display_name or ""),
+                    "flags": int(flags or 0),
+                    "alias_raw": alias,
+                }
+            )
+        return rows
     finally:
         conn.close()
 
@@ -399,8 +454,16 @@ def list_place_catalog_rows(db_path: str) -> list[dict]:
                     "id": pid,
                     "display_name": display_name,
                     "created_at": created_at,
-                    "promote": place_has_flag(flags, PLACE_FLAG_PROMOTE),
-                    "avoid": place_has_flag(flags, PLACE_FLAG_AVOID),
+                    "promote": (
+                        False
+                        if is_unknown_place(display_name)
+                        else place_has_flag(flags, PLACE_FLAG_PROMOTE)
+                    ),
+                    "avoid": (
+                        False
+                        if is_unknown_place(display_name)
+                        else place_has_flag(flags, PLACE_FLAG_AVOID)
+                    ),
                     "flags": int(flags),
                     "job_count": int(row_counts["job_count"]),
                     "not_viewed_count": int(row_counts["not_viewed_count"]),
@@ -455,12 +518,16 @@ def get_jobs_by_place(db_path: str, place: str, limit: int = 0) -> list[dict]:
 
 __all__ = [
     "PlaceRef",
+    "UNKNOWN_PLACE_DISPLAY",
+    "is_unknown_place",
     "place_alias_key",
     "resolve_place",
     "resolve_place_cur",
+    "place_for_operator_edit",
     "ensure_places_schema",
     "ensure_places_from_jobs",
     "list_place_catalog_rows",
+    "list_place_alias_search_rows",
     "get_place_alias_raws",
     "get_place_job_ids",
     "count_place_jobs",

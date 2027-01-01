@@ -38,11 +38,14 @@ def _render_places_table_html(places_items: list[dict]) -> str:
         interview_count = int(item.get("interview_count") or 0)
         stopped_count = int(item.get("stopped_count") or 0)
         alias_count = int(item.get("alias_count") or 0)
-        promote = bool(item.get("promote"))
+        unknown_row = display_name.strip().lower() == "unknown"
+        promote = False if unknown_row else bool(item.get("promote"))
         promote_checked = "checked" if promote else ""
+        promote_disabled = "disabled" if unknown_row else ""
         promote_sort = "1" if promote else "0"
-        avoid = bool(item.get("avoid"))
+        avoid = False if unknown_row else bool(item.get("avoid"))
         avoid_checked = "checked" if avoid else ""
+        avoid_disabled = "disabled" if unknown_row else ""
         avoid_sort = "1" if avoid else "0"
         safe_name = html_lib.escape(display_name)
         name_js = html_lib.escape(json.dumps(display_name), quote=True)
@@ -72,8 +75,8 @@ def _render_places_table_html(places_items: list[dict]) -> str:
                 data-sort-stopped="{stopped_count}"
                 data-sort-alias-count="{alias_count}">
                 <td><input type="checkbox" class="place-row-select" aria-label="Select place" onchange="updatePlacesBulkBar()" /></td>
-                <td><input type="checkbox" class="place-promote-checkbox" {promote_checked} aria-label="Promote place" onchange="setPlacePromote({place_id}, this.checked, this)" /></td>
-                <td><input type="checkbox" class="place-avoid-checkbox" {avoid_checked} aria-label="Avoid place" onchange="setPlaceAvoid({place_id}, this.checked, this)" /></td>
+                <td><input type="checkbox" class="place-promote-checkbox" {promote_checked} {promote_disabled} aria-label="Promote place" onchange="setPlacePromote({place_id}, this.checked, this)" /></td>
+                <td><input type="checkbox" class="place-avoid-checkbox" {avoid_checked} {avoid_disabled} aria-label="Avoid place" onchange="setPlaceAvoid({place_id}, this.checked, this)" /></td>
                 <td class="places-action"><button type="button" class="rename-place-btn" onclick="renamePlaceRow({place_id}, {name_js}, this)" title="Rename place" aria-label="Rename place">{_RENAME_PLACE_ICON_SVG}</button><button type="button" class="delete-place-btn" onclick="deletePlaceRow({place_id}, {name_js}, {job_count}, this)" title="Delete place" aria-label="Delete place">{_DELETE_PLACE_ICON_SVG}</button></td>
                 <td><button type="button" class="pseudo-link place-name-link" onclick="openPlacePage({name_js})">{safe_name}</button></td>
                 <td title="{added_title}">{added_display}</td>

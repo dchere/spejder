@@ -281,6 +281,49 @@ class Adr0015S3PlacesAvoidTest(unittest.TestCase):
             msg="ADR-0015 S3 (no auto Avoid): Avoid must stay manual only",
         )
 
+    def test_adr0015_s3_conflict_unknown_avoid_stays_off_no_bulk_view(self):
+        """ADR-0015 S3 Conflict (unknown): Avoid on unknown stays off.
+
+        Then: Avoid on unknown stays off; those membership jobs are not
+        bulk-viewed by Avoid; unknown is not treated as a real Avoid place.
+        """
+        j1 = insert_job(
+            self.db_path,
+            "https://example.com/s3-unk-a",
+            place="unknown",
+            title="Unk A",
+        )
+        j2 = insert_job(
+            self.db_path,
+            "https://example.com/s3-unk-b",
+            place="unknown",
+            title="Unk B",
+        )
+        self.assertEqual(job_viewed(self.db_path, j1), 0)
+        self.assertEqual(job_viewed(self.db_path, j2), 0)
+        pid = place_id(self.db_path, "unknown")
+        set_avoid(self.db_path, pid, True, bulk=True)
+        self.assertFalse(
+            has_flag(place_flags(self.db_path, pid), flag("PLACE_FLAG_AVOID")),
+            msg="ADR-0015 S3 Conflict (unknown): Avoid on unknown stays off",
+        )
+        self.assertEqual(
+            job_viewed(self.db_path, j1),
+            0,
+            msg=(
+                "ADR-0015 S3 Conflict (unknown): membership jobs are not "
+                "bulk-viewed by Avoid"
+            ),
+        )
+        self.assertEqual(
+            job_viewed(self.db_path, j2),
+            0,
+            msg=(
+                "ADR-0015 S3 Conflict (unknown): membership jobs are not "
+                "bulk-viewed by Avoid"
+            ),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

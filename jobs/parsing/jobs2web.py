@@ -46,14 +46,8 @@ def _parse_jobs2web_anchor_text(compact: str) -> dict[str, str]:
             }
         return {"title": middot_text, "place": "", "work_type": work_type}
 
-    dash_match = re.match(r"^(?P<title>.+?)\s*-\s*(?P<place>.+)$", compact)
-    if dash_match:
-        return {
-            "title": (dash_match.group("title") or "").strip(),
-            "place": (dash_match.group("place") or "").strip(),
-            "work_type": work_type,
-        }
-
+    # Dash peel is not ingest-sure (ADR-0018): after-dash crumbs stay in the
+    # title; stated place waits for a dedicated middot field or later page labels.
     return {"title": title, "place": place, "work_type": work_type}
 
 

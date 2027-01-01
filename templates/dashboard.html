@@ -202,6 +202,7 @@
             .diff-line-add { color: #116329; background: #e6ffed; }
             .diff-line-del { color: #82071e; background: #ffeef0; }
             {% include "partials/profile_panel.css" %}
+            {% include "partials/dashboard_job_place_edit.css" %}
         </style>
     </head>
     <body>
@@ -285,6 +286,7 @@
         </section>
         {% include "partials/dashboard_companies_merge_modal.html" %}
         {% include "partials/dashboard_companies_avoid_modal.html" %}
+        {% include "partials/dashboard_job_place_edit_modal.html" %}
         <section id="panel-places" class="places-wrap hidden">
             <div class="places-bulk-bar">
                 {% if len_places_items > 0 %}
@@ -491,6 +493,7 @@
             {% include "partials/dashboard_card_stage.js" %}
             {% include "partials/dashboard_card_actions.js" %}
             {% include "partials/dashboard_card_applied_extras.js" %}
+            {% include "partials/dashboard_job_place_edit.js" %}
             {% include "partials/dashboard_portrait.js" %}
             {% include "partials/dashboard_skills_flags.js" %}
             {% include "partials/dashboard_skills_bulk.js" %}

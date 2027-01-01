@@ -31,23 +31,16 @@ class Adr0015S1PlacesTabFromOrganicPlacesTest(unittest.TestCase):
         self._tmpdir.cleanup()
 
     def test_adr0015_s1_success_organic_place_appears_with_companies_columns(self):
-        """ADR-0015 S1 Success: non-blank place becomes a Places catalog row.
+        """ADR-0015 S1 Success: non-blank place that is not unknown becomes a catalog row.
 
         Then: that place appears as a catalog row with Companies-style columns
-        (Promote, Avoid, Action, name, Added, stats, Aliases); blank-place
-        positions do not create a row.
+        (Promote, Avoid, Action, name, Added, stats, Aliases).
         """
         insert_job(
             self.db_path,
             "https://example.com/cph",
             place="Copenhagen",
             title="Role CPH",
-        )
-        insert_job(
-            self.db_path,
-            "https://example.com/blank",
-            place="   ",
-            title="Role Blank",
         )
         insert_job(
             self.db_path,
@@ -59,8 +52,7 @@ class Adr0015S1PlacesTabFromOrganicPlacesTest(unittest.TestCase):
         names = place_names(self.db_path)
         self.assertIn("Copenhagen", names)
         self.assertIn("Aarhus or Copenhagen", names)
-        self.assertNotIn("", names)
-        self.assertFalse(any(not str(n).strip() for n in names))
+        self.assertNotIn("unknown", {str(n).strip().lower() for n in names})
 
         rows = place_rows(self.db_path)
         sample = next(r for r in rows if r["display_name"] == "Copenhagen")
@@ -118,23 +110,201 @@ class Adr0015S1PlacesTabFromOrganicPlacesTest(unittest.TestCase):
             msg="ADR-0015 S1 Success: main dashboard must expose a Places panel",
         )
 
-    def test_adr0015_s1_failure_blank_places_invent_no_catalog_rows(self):
-        """ADR-0015 S1 Failure that matters: blank place invents no catalog rows.
+    def test_adr0015_s1_success_unknown_place_is_catalog_row_not_real_place(self):
+        """ADR-0015 S1 Success (unknown): place unknown is a catalog row for those jobs.
 
-        Then: Places tab shows no catalog rows invented for blank place; Spejder
-        does not invent placeholder place names.
+        Then: the catalog shows the unknown row for those jobs; unknown is a
+        catalog row for consistency, not a real place.
         """
-        insert_job(self.db_path, "https://example.com/b1", place="", title="A")
-        insert_job(self.db_path, "https://example.com/b2", place="  ", title="B")
+        from spejder.tests.adr0015_places_support import get_jobs_by_place
+
+        unknown_id = insert_job(
+            self.db_path,
+            "https://example.com/unknown-job",
+            place="unknown",
+            title="Unknown Role",
+        )
+        insert_job(
+            self.db_path,
+            "https://example.com/cph-real",
+            place="Copenhagen",
+            title="Real Role",
+        )
 
         rows = place_rows(self.db_path)
+        names = {str(r["display_name"]) for r in rows}
+        self.assertIn(
+            "unknown",
+            names,
+            msg=(
+                "ADR-0015 S1 Success (unknown): catalog shows the unknown row; "
+                f"got {sorted(names)!r}"
+            ),
+        )
+        unknown_row = next(r for r in rows if r["display_name"] == "unknown")
+        self.assertGreaterEqual(
+            int(unknown_row.get("job_count") or 0),
+            1,
+            msg="ADR-0015 S1 Success (unknown): unknown row is for those jobs",
+        )
+        members = get_jobs_by_place(self.db_path, "unknown")
+        self.assertIn(
+            unknown_id,
+            {int(m.get("id") or 0) for m in members},
+            msg="ADR-0015 S1 Success (unknown): unknown jobs belong to the unknown row",
+        )
+        self.assertFalse(
+            bool(unknown_row.get("promote")),
+            msg=(
+                "ADR-0015 S1 Success (unknown): unknown is not treated as a real "
+                "place: Promote on that row is off"
+            ),
+        )
+        self.assertFalse(
+            bool(unknown_row.get("avoid")),
+            msg=(
+                "ADR-0015 S1 Success (unknown): unknown is not treated as a real "
+                "place: Avoid on that row is off"
+            ),
+        )
+
+    def test_adr0015_s1_empty_blank_place_creates_no_row_and_skips_unknown(self):
+        """ADR-0015 S1 Empty: blank place, no unknown jobs.
+
+        Then: those blank-place positions do not create a catalog row and do not
+        appear on an unknown row; Spejder does not invent placeholder geography
+        names.
+        """
+        from spejder.tests.adr0015_places_support import get_jobs_by_place, job_pipeline_state
+        from spejder.tests.adr0018_stated_place_support import PLACEHOLDER_GEOGRAPHY_NAMES
+
+        blank_a = insert_job(self.db_path, "https://example.com/b1", place="", title="A")
+        blank_b = insert_job(self.db_path, "https://example.com/b2", place="  ", title="B")
+
+        rows = place_rows(self.db_path)
+        names = [str(r.get("display_name") or "") for r in rows]
+        lowered = {n.strip().lower() for n in names}
         self.assertEqual(
             rows,
             [],
             msg=(
-                "ADR-0015 S1 Failure: blank place must not invent catalog rows; "
-                f"got {[r.get('display_name') for r in rows]!r}"
+                "ADR-0015 S1 Empty: blank place must not create a catalog row; "
+                f"got {names!r}"
             ),
+        )
+        self.assertNotIn(
+            "unknown",
+            lowered,
+            msg="ADR-0015 S1 Empty: blank jobs do not appear on an unknown row",
+        )
+        invented = lowered & PLACEHOLDER_GEOGRAPHY_NAMES
+        self.assertEqual(
+            invented,
+            set(),
+            msg=(
+                "ADR-0015 S1 Empty: Spejder does not invent placeholder geography "
+                f"names; got {sorted(invented)!r}"
+            ),
+        )
+        self.assertEqual(job_pipeline_state(self.db_path, blank_a)["place"], "")
+        self.assertEqual(job_pipeline_state(self.db_path, blank_b)["place"].strip(), "")
+        unknown_members = []
+        try:
+            unknown_members = get_jobs_by_place(self.db_path, "unknown")
+        except AssertionError:
+            unknown_members = []
+        member_ids = {int(m.get("id") or 0) for m in unknown_members}
+        self.assertNotIn(blank_a, member_ids)
+        self.assertNotIn(blank_b, member_ids)
+
+    def test_adr0015_s1_failure_unknown_jobs_on_unknown_row_promote_avoid_off(self):
+        """ADR-0015 S1 Failure that matters: unknown jobs sit on the unknown row.
+
+        Then: Spejder does not invent placeholder geography names; those jobs
+        appear on the unknown row; Promote and Avoid on unknown are off.
+        """
+        from spejder.tests.adr0015_places_support import (
+            flag,
+            get_jobs_by_place,
+            has_flag,
+            place_flags,
+            place_id,
+        )
+        from spejder.tests.adr0018_stated_place_support import PLACEHOLDER_GEOGRAPHY_NAMES
+
+        job_id = insert_job(
+            self.db_path,
+            "https://example.com/unk-fail",
+            place="unknown",
+            title="Miss Role",
+        )
+        rows = place_rows(self.db_path)
+        names = [str(r.get("display_name") or "") for r in rows]
+        lowered = {n.strip().lower() for n in names}
+        invented = (lowered & PLACEHOLDER_GEOGRAPHY_NAMES) - {"unknown"}
+        self.assertEqual(
+            invented,
+            set(),
+            msg=(
+                "ADR-0015 S1 Failure that matters: no placeholder geography names; "
+                f"got {names!r}"
+            ),
+        )
+        self.assertIn(
+            "unknown",
+            names,
+            msg="ADR-0015 S1 Failure that matters: unknown jobs appear on the unknown row",
+        )
+        members = get_jobs_by_place(self.db_path, "unknown")
+        self.assertIn(job_id, {int(m.get("id") or 0) for m in members})
+        pid = place_id(self.db_path, "unknown")
+        flags = place_flags(self.db_path, pid)
+        self.assertFalse(
+            has_flag(flags, flag("PLACE_FLAG_PROMOTE")),
+            msg="ADR-0015 S1 Failure that matters: Promote on unknown is off",
+        )
+        self.assertFalse(
+            has_flag(flags, flag("PLACE_FLAG_AVOID")),
+            msg="ADR-0015 S1 Failure that matters: Avoid on unknown is off",
+        )
+        table = render_places_table_html(rows)
+        unknown_row = next(r for r in rows if r["display_name"] == "unknown")
+        self.assertFalse(bool(unknown_row.get("promote")))
+        self.assertFalse(bool(unknown_row.get("avoid")))
+        self.assertIn("unknown", table)
+
+    def test_adr0015_s1_conflict_promote_or_avoid_on_unknown_stays_off(self):
+        """ADR-0015 S1 Conflict: Promote or Avoid on unknown stays off.
+
+        Then: Promote stays off; Avoid stays off; unknown is not treated as a
+        real Promote/Avoid place.
+        """
+        from spejder.tests.adr0015_places_support import (
+            flag,
+            has_flag,
+            place_flags,
+            place_id,
+            set_avoid,
+            set_promote,
+        )
+
+        insert_job(
+            self.db_path,
+            "https://example.com/unk-conflict",
+            place="unknown",
+            title="Conflict Role",
+        )
+        pid = place_id(self.db_path, "unknown")
+        set_promote(self.db_path, pid, True, touch=True)
+        set_avoid(self.db_path, pid, True, bulk=True)
+        flags = place_flags(self.db_path, pid)
+        self.assertFalse(
+            has_flag(flags, flag("PLACE_FLAG_PROMOTE")),
+            msg="ADR-0015 S1 Conflict: Promote stays off on unknown",
+        )
+        self.assertFalse(
+            has_flag(flags, flag("PLACE_FLAG_AVOID")),
+            msg="ADR-0015 S1 Conflict: Avoid stays off on unknown",
         )
 
 

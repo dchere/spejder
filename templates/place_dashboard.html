@@ -36,6 +36,7 @@
             .place-delete-btn { border: 1px solid #cc8c8c; color: #7b1111; background: #fff; border-radius: 6px; padding: 6px 10px; cursor: pointer; font-size: 13px; }
             .place-back-btn { border: 1px solid #333; color: #222; background: #fff; border-radius: 6px; padding: 6px 10px; cursor: pointer; font-size: 13px; }
             {% include "partials/dashboard_card_corners.css" %}
+            {% include "partials/dashboard_job_place_edit.css" %}
         </style>
     </head>
     <body>
@@ -74,6 +75,7 @@
         <section id="panel-interview" class="grid hidden">{{ interview_cards }}</section>
         <section id="panel-stopped" class="grid hidden">{{ stopped_cards }}</section>
         <section id="panel-edited-today" class="grid hidden">{{ viewed_today_cards }}</section>
+        {% include "partials/dashboard_job_place_edit_modal.html" %}
         <script>
             const btnRelevant = document.getElementById('btn-relevant');
             const btnNotRelevant = document.getElementById('btn-not-relevant');
@@ -218,6 +220,7 @@
             {% include "partials/dashboard_card_stage.js" %}
             {% include "partials/dashboard_card_actions.js" %}
             {% include "partials/dashboard_card_applied_extras.js" %}
+            {% include "partials/dashboard_job_place_edit.js" %}
             btnRelevant.addEventListener('click', () => setMode('relevant'));
             btnNotRelevant.addEventListener('click', () => setMode('not relevant'));
             btnApplied.addEventListener('click', () => setMode('applied'));

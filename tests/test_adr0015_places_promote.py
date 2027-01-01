@@ -315,6 +315,73 @@ class Adr0015S2PlacesPromoteTest(unittest.TestCase):
             msg="ADR-0015 S2 Failure: no promote bonus for Touched Promote-off place",
         )
 
+    def test_adr0015_s2_conflict_unknown_promote_stays_off_no_bonus(self):
+        """ADR-0015 S2 Conflict (unknown): Promote on unknown stays off.
+
+        Then: Promote on unknown stays off; no promote bonus applies for unknown.
+        """
+        job_id = insert_job(
+            self.db_path,
+            "https://example.com/s2-unk",
+            place="unknown",
+            title="Unknown membership",
+        )
+        pid = place_id(self.db_path, "unknown")
+        set_promote(self.db_path, pid, True, touch=True)
+        flags = place_flags(self.db_path, pid)
+        self.assertFalse(
+            has_flag(flags, flag("PLACE_FLAG_PROMOTE")),
+            msg="ADR-0015 S2 Conflict (unknown): Promote on unknown stays off after operator Promote",
+        )
+
+        apply_id = insert_job(
+            self.db_path,
+            "https://example.com/s2-unk-apply",
+            place="unknown",
+            title="Unknown apply",
+        )
+        self.assertTrue(set_job_applied(self.db_path, apply_id, True))
+        flags_apply = place_flags(self.db_path, pid)
+        self.assertFalse(
+            has_flag(flags_apply, flag("PLACE_FLAG_PROMOTE")),
+            msg=(
+                "ADR-0015 S2 Conflict (unknown): Promote on unknown stays off "
+                "after membership Apply"
+            ),
+        )
+
+        interview_id = insert_job(
+            self.db_path,
+            "https://example.com/s2-unk-int",
+            place="unknown",
+            title="Unknown interview",
+        )
+        self.assertTrue(set_job_applied(self.db_path, interview_id, True))
+        self.assertTrue(set_job_on_interview(self.db_path, interview_id, True))
+        flags_int = place_flags(self.db_path, pid)
+        self.assertFalse(
+            has_flag(flags_int, flag("PLACE_FLAG_PROMOTE")),
+            msg=(
+                "ADR-0015 S2 Conflict (unknown): Promote on unknown stays off "
+                "after membership Interview"
+            ),
+        )
+        self.assertEqual(
+            get_promoted_place_keys(self.db_path),
+            set(),
+            msg="ADR-0015 S2 Conflict (unknown): unknown is never a promoted place key",
+        )
+
+        profile = make_score_profile(bonus=0.75)
+        score_jobs(self.db_path, profile)
+        from spejder.tests.adr0015_places_support import job_pipeline_state
+
+        self.assertEqual(
+            job_pipeline_state(self.db_path, job_id)["relevance_score"],
+            0.0,
+            msg="ADR-0015 S2 Conflict (unknown): no promote bonus applies for unknown",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

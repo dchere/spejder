@@ -9,37 +9,32 @@ from spejder.config import AppConfig
 from spejder.managers.language_manager import (
     translate_text_to_english_if_needed as _translate_text_to_english_if_needed,
 )
+from spejder.parsers.web_parser_place import (
+    _extract_place_from_page_text as _extract_place_from_page_text,
+)
 
 # pylint: skip-file
 
-
-def _extract_place_from_page_text(position_link: str, page_text: str) -> str:
-    link = (position_link or "").strip().lower()
-    text = " ".join((page_text or "").split())
-    if not text:
-        return ""
-
-    if "jobs.danfoss.com" in link:
-        # Current Jobs2Web pages use "Job Location:"; older digests/pages
-        # used "Job Location (Short):".
-        match = re.search(
-            r"Job Location(?:\s*\(Short\))?:\s*(.+?)\s+Employment Type:",
-            text,
-            flags=re.IGNORECASE,
-        )
-        if match:
-            return match.group(1).strip()[:180]
-
-    return ""
+# Sidecar key: original scrape stays available after translated cache fill.
+_FETCHED_PAGE_CACHE_PREFIX = "\x1eSPEJDER_FETCHED_PAGE\x1e"
 
 
-def _extract_position_page_text(
+def _fetched_page_cache_key(link: str) -> str:
+    return f"{_FETCHED_PAGE_CACHE_PREFIX}{link}"
+
+
+def _page_cache_lookup(cache: Optional[dict], key: str) -> Optional[str]:
+    if cache is None or key not in cache:
+        return None
+    return cache.get(key, "") or ""
+
+
+def _scrape_position_page_text(
     position_link: str,
-    runtime_profile: Optional[AppConfig] = None,
-    translation_cache: Optional[dict[str, str]] = None,
     max_chars: int = 3000,
     timeout_sec: int = 8,
 ) -> str:
+    """Collapsed HTML text as fetched, before translation."""
     link = (position_link or "").strip()
     if not link.startswith(("http://", "https://")):
         return ""
@@ -82,11 +77,50 @@ def _extract_position_page_text(
         text = f"{linkedin_apply_marker} {text}".strip()
     if not text:
         return ""
-    text = text[:max_chars]
+    return text[:max_chars]
+
+
+def _extract_position_page_text(
+    position_link: str,
+    runtime_profile: Optional[AppConfig] = None,
+    translation_cache: Optional[dict[str, str]] = None,
+    max_chars: int = 3000,
+    timeout_sec: int = 8,
+    translate: bool = True,
+) -> str:
+    text = _scrape_position_page_text(
+        position_link, max_chars=max_chars, timeout_sec=timeout_sec
+    )
+    if not text or not translate:
+        return text
     return _translate_text_to_english_if_needed(
         text,
         runtime_profile=runtime_profile,
         translation_cache=translation_cache,)
+
+
+def _get_position_page_fetched_text(
+    position_link: str,
+    page_context_cache: Optional[dict] = None,
+    max_chars: int = 3000,
+    timeout_sec: int = 8,
+) -> str:
+    """Page text as fetched. Stated-place capture uses this, including source labels."""
+    link = (position_link or "").strip()
+    if not link:
+        return ""
+    cached = _page_cache_lookup(page_context_cache, _fetched_page_cache_key(link))
+    if cached is not None:
+        return cached
+
+    fetched = _extract_position_page_text(
+        link,
+        max_chars=max_chars,
+        timeout_sec=timeout_sec,
+        translate=False,)
+    if page_context_cache is not None:
+        page_context_cache[_fetched_page_cache_key(link)] = fetched
+    return fetched
 
 
 def _get_position_page_context(
@@ -98,13 +132,19 @@ def _get_position_page_context(
     link = (position_link or "").strip()
     if not link:
         return ""
-    if page_context_cache is not None and link in page_context_cache:
-        return page_context_cache.get(link, "") or ""
+    cached = _page_cache_lookup(page_context_cache, link)
+    if cached is not None:
+        return cached
 
-    page_context = _extract_position_page_text(
-        link,
-        runtime_profile=runtime_profile,
-        translation_cache=translation_cache,)
+    fetched = _get_position_page_fetched_text(
+        link, page_context_cache=page_context_cache
+    )
+    page_context = ""
+    if fetched:
+        page_context = _translate_text_to_english_if_needed(
+            fetched,
+            runtime_profile=runtime_profile,
+            translation_cache=translation_cache,)
     if page_context_cache is not None:
         page_context_cache[link] = page_context
     return page_context
@@ -149,4 +189,3 @@ def _append_page_context_to_raw_text(
     if not base_trimmed:
         return f"{marker}\n{context}".strip()[:max_chars]
     return f"{base_trimmed}{suffix}"
-

@@ -9,14 +9,17 @@ from spejder.db import (
     clear_job_skills_for_job,
     get_all_applied_jobs,
     set_job_cover_letter_requested,
+    set_job_place,
     update_job_cover_letter_text,
 )
 from spejder.llm import LocalLLM
+from spejder.parsers.web_parser import _get_position_page_fetched_text
 from spejder.server.context import ServerRuntime, get_runtime
 from spejder.workflows.job_enrichment import (
     _translate_text_to_english_if_needed,
     materialize_job_skills,
 )
+from spejder.workflows.stated_place import retry_stated_then_alias_place
 
 router = APIRouter()
 
@@ -37,18 +40,16 @@ class CoverLetterSaveRequest(BaseModel):
 
 
 @router.post("/api/applied/raw-text")
-def api_applied_raw_text(
-    req: AppliedRawTextRequest, runtime: ServerRuntime = Depends(get_runtime)
-):
-    text = req.text.strip()
-    if not text:
+def api_applied_raw_text(req: AppliedRawTextRequest, runtime: ServerRuntime = Depends(get_runtime)):
+    source_text = req.text.strip()
+    if not source_text:
         return JSONResponse(status_code=400, content={"ok": False, "error": "text is required"})
 
-    text = _translate_text_to_english_if_needed(
-        text, runtime_profile=runtime.runtime_profile
+    stored_text = _translate_text_to_english_if_needed(
+        source_text, runtime_profile=runtime.runtime_profile
     )
 
-    saved = append_applied_job_raw_text(runtime.db_path, req.job_id, text)
+    saved = append_applied_job_raw_text(runtime.db_path, req.job_id, stored_text)
     print(f"API: append_applied_job_raw_text job_id={req.job_id} saved={saved}")
     if not saved:
         return JSONResponse(
@@ -67,11 +68,26 @@ def api_applied_raw_text(
     )
 
     applied_rows = get_all_applied_jobs(runtime.db_path, limit=0)
-    target_row = next(
-        (r for r in applied_rows if int(r.get("id", 0) or 0) == req.job_id), None
-    )
+    target_row = next((r for r in applied_rows if int(r.get("id", 0) or 0) == req.job_id), None)
 
     if target_row is not None:
+        raw_text = str(target_row.get("raw_text") or "")
+        position_link = str(target_row.get("position_link") or "")
+        page_text = ""
+        if position_link:
+            page_text = _get_position_page_fetched_text(position_link)
+        # Stated labels live on the source description and fetched page, before translation.
+        available_text = " ".join(part for part in (source_text, raw_text) if part)
+        retried = retry_stated_then_alias_place(
+            runtime.db_path,
+            stored_place=str(target_row.get("place") or ""),
+            available_text=available_text,
+            position_link=position_link,
+            page_text=page_text,
+        )
+        if retried:
+            set_job_place(runtime.db_path, req.job_id, retried)
+            target_row["place"] = retried
         materialize_job_skills(
             runtime.db_path,
             target_row,
@@ -88,9 +104,7 @@ def api_applied_raw_text(
             "profile_learning": None,
         }
 
-    print(
-        f"API: applied raw-text job_id={req.job_id} saved but row missing for materialize"
-    )
+    print(f"API: applied raw-text job_id={req.job_id} saved but row missing for materialize")
     return JSONResponse(
         status_code=500,
         content={

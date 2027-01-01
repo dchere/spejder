@@ -1,0 +1,38 @@
+.edit-place-btn { border: 1px solid #0a58ca; color: #0a58ca; background: #fff; border-radius: 6px; padding: 2px 8px; cursor: pointer; font-size: 12px; margin-left: 6px; }
+.job-place-edit-modal {
+    position: fixed; inset: 0; z-index: 40; display: flex;
+    align-items: center; justify-content: center;
+}
+.job-place-edit-modal.hidden { display: none; }
+.job-place-edit-modal-backdrop {
+    position: absolute; inset: 0; background: rgba(0, 0, 0, 0.35);
+}
+.job-place-edit-modal-panel {
+    position: relative; z-index: 1; background: #fff; border-radius: 10px;
+    border: 1px solid #ccc; padding: 16px 18px; min-width: min(28rem, 92vw);
+    max-width: 92vw; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+}
+.job-place-edit-modal-title { margin: 0 0 10px 0; font-size: 1.1rem; }
+.job-place-edit-modal-label { display: block; font-size: 13px; margin-bottom: 4px; }
+.job-place-edit-input {
+    width: 100%; box-sizing: border-box; border: 1px solid #bbb; border-radius: 6px;
+    padding: 8px; font-size: 13px; margin-bottom: 8px;
+}
+.job-place-edit-modal-hint { margin: 0 0 6px 0; font-size: 12px; color: #555; }
+.job-place-edit-name-list {
+    list-style: none; margin: 0 0 12px 0; padding: 0; max-height: 10rem; overflow: auto;
+    border: 1px solid #eee; border-radius: 6px;
+}
+.job-place-edit-name-item {
+    padding: 6px 10px; font-size: 13px; cursor: pointer; border-bottom: 1px solid #f0f0f0;
+}
+.job-place-edit-name-item:hover { background: #f0f4fa; }
+.job-place-edit-modal-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.job-place-edit-cancel-btn {
+    border: 1px solid #bbb; color: #333; background: #fff; border-radius: 6px;
+    padding: 6px 12px; cursor: pointer; font-size: 13px;
+}
+.job-place-edit-confirm-btn {
+    border: 1px solid #0a58ca; color: #fff; background: #0a58ca; border-radius: 6px;
+    padding: 6px 12px; cursor: pointer; font-size: 13px;
+}

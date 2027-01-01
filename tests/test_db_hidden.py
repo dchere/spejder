@@ -29,13 +29,16 @@ from spejder.workflows.dashboard import build_dashboard_record
 from spejder.config import AppConfig
 
 
-def _insert_job(db_path: str, link: str, *, title: str = "Engineer") -> int:
+def _insert_job(
+    db_path: str, link: str, *, title: str = "Engineer", place: str = "Aarhus"
+) -> int:
     upsert_job(
         db_path,
         {
             "source": "Test",
             "company": "Acme",
             "title": title,
+            "place": place,
             "position_link": link,
             "raw_text": "raw",
         },
@@ -269,7 +272,7 @@ class HiddenDbTest(unittest.TestCase):
                     "Test",
                     "Acme",
                     "Engineer",
-                    "",
+                    "Aarhus",
                     "Unknown",
                     "https://example.com/dup-viewed",
                     "raw",
@@ -314,7 +317,7 @@ class HiddenDbTest(unittest.TestCase):
                     "Test",
                     "Acme",
                     "Engineer",
-                    "",
+                    "Aarhus",
                     "Unknown",
                     "https://example.com/dup-applied",
                     "raw",
@@ -355,7 +358,7 @@ class HiddenDbTest(unittest.TestCase):
                     "Test",
                     "Acme",
                     "Engineer",
-                    "",
+                    "Aarhus",
                     "Unknown",
                     "https://example.com/dup-hidden",
                     "raw",

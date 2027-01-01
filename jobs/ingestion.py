@@ -3,13 +3,15 @@ from collections.abc import Callable
 from typing import Optional, Union
 
 from spejder.config import AppConfig
-from spejder.db import upsert_job
+from spejder.db import set_job_place, upsert_job
+from spejder.db.connection import _connect
 from spejder.jobs.parsing.artifact_schema import CareerAlertArtifact
 from spejder.jobs.parsing.artifact_store import load_artifacts
 from spejder.jobs.parsing.artifact_synth import try_synthesize_artifact
 from spejder.jobs.parsing.core import extract_job_entries
 from spejder.jobs.parsing.extract_quality import partition_entries, weak_reason_summary
 from spejder.llm import LocalLLM
+from spejder.parsers import web_parser
 
 _INGEST_ETA_KIND = "position"
 
@@ -68,6 +70,36 @@ def _file_parse_status(
     return "empty"
 
 
+def _job_id_and_place_for_link(db_path: str, link: str) -> tuple[int, str]:
+    conn = _connect(db_path)
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT id, COALESCE(place, '') FROM jobs WHERE position_link=?",
+            (link,),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return 0, ""
+        return int(row[0]), str(row[1] or "")
+    finally:
+        conn.close()
+
+
+def _store_stated_place_from_page(db_path: str, entry: dict) -> None:
+    """Initial parse: if email left place empty, take stated place from the page."""
+    link = str(entry.get("position_link") or "").strip()
+    if not link:
+        return
+    job_id, stored = _job_id_and_place_for_link(db_path, link)
+    if job_id <= 0 or stored.strip():
+        return
+    page_text = web_parser._get_position_page_context(link)
+    hint = web_parser._extract_place_from_page_text(link, page_text)
+    if hint:
+        set_job_place(db_path, job_id, hint)
+
+
 def _upsert_one_entry(
     db_path: str,
     entry: dict,
@@ -83,6 +115,7 @@ def _upsert_one_entry(
     if entry_transform is not None:
         entry = entry_transform(dict(entry))
     is_new_record = upsert_job(db_path, entry)
+    _store_stated_place_from_page(db_path, entry)
     if is_new_record and on_new_record is not None:
         on_new_record()
     return bool(is_new_record)

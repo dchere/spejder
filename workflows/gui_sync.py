@@ -16,7 +16,10 @@ from spejder.parsers import email_parser
 from spejder.parsers.state_of_denmark_portal import runtime_membership_auth
 from spejder.workflows.company_catalog import run_empty_company_prune
 from spejder.workflows.dashboard import DashboardRebuildQueue
-from spejder.workflows.deduplication import run_cross_source_dedupe
+from spejder.workflows.deduplication import (
+    run_cross_source_dedupe,
+    run_merge_after_skills_place_pass,
+)
 from spejder.workflows.ingest_utils import (
     default_parse_quarantine_path,
     delete_processed_inbox_files,
@@ -392,6 +395,14 @@ def run_inbox_sync(context: GuiSyncContext) -> InboxSyncResult:
             eta_store_path=skills_eta_store_path(context.db_path) if want_progress else None,
         )
         print(f"Background sync: missing skills populated ({skills_updated} jobs updated)")
+
+        try:
+            run_merge_after_skills_place_pass(
+                context.db_path,
+                log_prefix="Background sync: post-skills place merge",
+            )
+        except Exception as exc:
+            print(f"Background sync: post-skills place merge failed: {exc}")
 
         if skills_updated > 0:
             context.queue_dashboard_rebuild(reason=f"skills materialized={skills_updated}")

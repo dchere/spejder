@@ -2,16 +2,11 @@
 from datetime import datetime, timezone
 
 from .connection import _connect
-from .utils import sanitize_job_title, _provider_from_link
-from .deduplication_utils import (
-    _keeper_sort_key,
-    _merge_duplicate_into_keeper,
-    _position_dedupe_key,
-)
 from .mutations_pipeline import (
-    _HIDDEN_CLEAR_IF_VIEWED_OR_APPLIED,
     _INTERVIEW_FIELDS_CLEAR,
 )
+from .utils import _provider_from_link, sanitize_job_title
+
 
 def upsert_job(db_path: str, job: dict) -> bool:
     now = datetime.now(timezone.utc).isoformat()
@@ -30,94 +25,11 @@ def upsert_job(db_path: str, job: dict) -> bool:
         )
         is_new_record = cur.fetchone() is None
 
+        # New position_link inserts even when company+title already exist
+        # (ADR-0018: distinct links stay distinct rows).
         if is_new_record:
             from .companies import resolve_company_cur
 
-            company_key_cache: dict[str, str] = {}
-
-            def _resolved_company_key(raw: str) -> str:
-                if raw not in company_key_cache:
-                    company_key_cache[raw] = resolve_company_cur(cur, raw).dedupe_key
-                return company_key_cache[raw]
-
-            dedupe_key = _position_dedupe_key(
-                company,
-                title,
-                place,
-                company_key=_resolved_company_key(company),
-            )
-            if dedupe_key:
-                cur.execute(
-                    """
-                    SELECT id, source, company, title, title_english, place, work_type, raw_text, viewed, applied, position_link, created_at
-                    FROM jobs
-                    """
-                )
-                matches = []
-                for row in cur.fetchall():
-                    existing_company = str(row[2] or "")
-                    existing_key = _position_dedupe_key(
-                        existing_company,
-                        str(row[3] or ""),
-                        str(row[5] or ""),
-                        company_key=_resolved_company_key(existing_company),
-                    )
-                    if existing_key != dedupe_key:
-                        continue
-                    matches.append({
-                        "id": int(row[0] or 0),
-                        "source": str(row[1] or "").strip() or _provider_from_link(str(row[10] or "")),
-                        "company": str(row[2] or ""),
-                        "title": str(row[3] or ""),
-                        "place": str(row[5] or ""),
-                        "work_type": str(row[6] or ""),
-                        "raw_text": str(row[7] or ""),
-                        "viewed": int(row[8] or 0),
-                        "applied": int(row[9] or 0),
-                        "position_link": str(row[10] or ""),
-                        "created_at": str(row[11] or ""),
-                    })
-
-                if matches:
-                    matches.sort(key=_keeper_sort_key)
-                    keeper = dict(matches[0])
-                    incoming = {
-                        "company": company,
-                        "title": title,
-                        "place": place,
-                        "work_type": work_type,
-                        "raw_text": raw_text,
-                        "viewed": 0,
-                        "applied": 0,
-                    }
-                    _merge_duplicate_into_keeper(keeper, incoming)
-
-                    cur.execute(
-                        f"""
-                        UPDATE jobs
-                        SET company=?, title=?, title_english=?, place=?, work_type=?, raw_text=?,
-                            viewed=?, applied=?, {_HIDDEN_CLEAR_IF_VIEWED_OR_APPLIED}, updated_at=?
-                        WHERE id=?
-                        """,
-                        (
-                            keeper["company"],
-                            sanitize_job_title(keeper["title"]),
-                            "",
-                            keeper["place"],
-                            keeper["work_type"] or "Unknown",
-                            keeper["raw_text"],
-                            keeper["viewed"],
-                            keeper["applied"],
-                            keeper["viewed"],
-                            keeper["applied"],
-                            now,
-                            keeper["id"],
-                        ),
-                    )
-                    conn.commit()
-                    return False
-
-        if is_new_record:
             cur.execute(
                 """
                             INSERT INTO jobs (source, company, title, place, work_type, position_link, raw_text, created_at, updated_at)
