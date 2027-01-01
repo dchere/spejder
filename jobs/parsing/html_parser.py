@@ -90,18 +90,6 @@ def _parse_anchor_fragments(fragments: list[str]) -> dict[str, str]:
 
         place = right.strip(" -|:")[:180]
 
-    if not place and " - " in title:
-        maybe_title, maybe_place = title.rsplit(" - ", 1)
-        if maybe_title and maybe_place:
-            maybe_place_low = maybe_place.lower()
-            if (
-                "," in maybe_place
-                or maybe_place_low.endswith(" dk")
-                or "denmark" in maybe_place_low
-            ):
-                title = maybe_title.strip(" -|:")[:180]
-                place = maybe_place.strip(" -|:")[:180]
-
     return {
         "title": title,
         "company": company,

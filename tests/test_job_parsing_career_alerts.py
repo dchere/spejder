@@ -231,8 +231,8 @@ class PlatformExtractorTest(unittest.TestCase):
         self.assertEqual(len(by_link), 2)
         senior = by_link["http://jobs.danfoss.com/job/Senior-Engineer/49821-en_GB"]
         self.assertEqual(senior["company"], "Danfoss")
-        self.assertEqual(senior["title"], "Senior Engineer")
-        self.assertEqual(senior["place"], "Reynosa, MEX")
+        self.assertEqual(senior["title"], "Senior Engineer - Reynosa, MEX")
+        self.assertEqual(senior["place"], "")
         self.assertEqual(senior["source"], "Danfoss")
 
     def test_novonordisk_extractor(self):
@@ -241,8 +241,11 @@ class PlatformExtractorTest(unittest.TestCase):
         self.assertEqual(len(by_link), 1)
         entry = next(iter(by_link.values()))
         self.assertEqual(entry["company"], "Novo Nordisk")
-        self.assertEqual(entry["title"], "Lead Software Engineer")
-        self.assertEqual(entry["place"], "Søborg, Capital Region of Denmark, DK")
+        self.assertEqual(
+            entry["title"],
+            "Lead Software Engineer - Søborg, Capital Region of Denmark, DK",
+        )
+        self.assertEqual(entry["place"], "")
         self.assertEqual(entry["source"], "Novo Nordisk")
 
     def test_thehub_digest_extractor(self):
@@ -315,10 +318,10 @@ class SanitizeCompanyNameTest(unittest.TestCase):
 
 
 class Jobs2WebAnchorParserTest(unittest.TestCase):
-    def test_dash_format_splits_title_and_place(self):
+    def test_dash_format_does_not_store_after_dash_as_place(self):
         parsed = _parse_jobs2web_anchor_text("Senior Engineer - Reynosa, MEX")
-        self.assertEqual(parsed["title"], "Senior Engineer")
-        self.assertEqual(parsed["place"], "Reynosa, MEX")
+        self.assertEqual(parsed["title"], "Senior Engineer - Reynosa, MEX")
+        self.assertEqual(parsed["place"], "")
 
     def test_middot_format_splits_title_place_and_work_type(self):
         parsed = _parse_jobs2web_anchor_text(

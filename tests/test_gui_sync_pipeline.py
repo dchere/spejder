@@ -18,6 +18,14 @@ _LEARN_EMPTY = {
     "total_known_skill_patterns": 0,
 }
 
+# Hermetic: SOD defaults on; idle-patch so suites never open Chrome / wait 900s.
+_SOD_PORTAL_IDLE = {
+    "found": 0,
+    "inserted_new": 0,
+    "skipped_existing": 0,
+    "processed": 0,
+}
+
 _PROFILE_LEARNING_EMPTY = ProfileLearningResult(
     learning_info={
         "labeled_count": 0,
@@ -85,6 +93,12 @@ class RunInboxSyncRebuildTest(unittest.TestCase):
             reload_runtime_profile=lambda: None,
             populate_missing_dashboard_skills=lambda *args, **kwargs: 0,
         )
+        sod_patch = patch(
+            "spejder.workflows.gui_sync.sync_state_of_denmark_portal",
+            return_value=dict(_SOD_PORTAL_IDLE),
+        )
+        sod_patch.start()
+        self.addCleanup(sod_patch.stop)
 
     def tearDown(self):
         self._tmpdir.cleanup()
@@ -587,6 +601,12 @@ class RunInboxSyncIngestEtaWiringTest(unittest.TestCase):
             on_stage=lambda sid, msg: self.stage_messages.append((sid, msg)),
             sync_log=self.sync_log,
         )
+        sod_patch = patch(
+            "spejder.workflows.gui_sync.sync_state_of_denmark_portal",
+            return_value=dict(_SOD_PORTAL_IDLE),
+        )
+        sod_patch.start()
+        self.addCleanup(sod_patch.stop)
 
     def tearDown(self):
         self._tmpdir.cleanup()

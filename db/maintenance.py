@@ -1,8 +1,9 @@
 """Title sanitize, link canonicalize/dedupe, source backfill, Emerson migrate, retention prune."""
 from datetime import datetime, timezone
 
-from spejder.db.utils import sanitize_job_title, _normalize_position_link, _provider_from_link
+from spejder.db.utils import _normalize_position_link, _provider_from_link, sanitize_job_title
 from spejder.parsers.itday_portal import ITDAY_PORTAL_SOURCE
+from spejder.parsers.state_of_denmark_portal import SOD_PORTAL_SOURCE
 
 JOB_RETENTION_DAYS = 90
 
@@ -77,13 +78,18 @@ def apply_maintenance(cur) -> None:
                 "UPDATE jobs SET position_link=? WHERE id=?", (norm, keep_id)
             )
 
-    portal_source_key = ITDAY_PORTAL_SOURCE.strip().lower()
+    # Keep named portal labels; do not rewrite them to the link-host provider.
+    portal_source_keys = {
+        ITDAY_PORTAL_SOURCE.strip().lower(),
+        SOD_PORTAL_SOURCE.strip().lower(),
+    }
     cur.execute("SELECT id, position_link, source FROM jobs")
     for rid, link, source in cur.fetchall():
         provider = _provider_from_link(link or "")
+        source_key = (source or "").strip().lower()
         if (
             provider
-            and (source or "").strip().lower() != portal_source_key
+            and source_key not in portal_source_keys
             and (not source or source.strip() != provider)
         ):
             cur.execute("UPDATE jobs SET source=? WHERE id=?", (provider, rid))

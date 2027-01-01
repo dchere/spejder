@@ -6,6 +6,7 @@ from spejder.db.deduplication_utils import (
     _canonicalize_company_for_dedupe,
     _normalize_company_key,
 )
+from spejder.db.places import place_alias_key
 from spejder.db.utils import _normalize_skill_name_key
 from spejder.extractors.skill_extractor.extraction_fallback import _extract_skills_fallback
 from spejder.extractors.skill_extractor.patterns import _get_skill_patterns
@@ -25,6 +26,8 @@ def score_relevance(
     cached_required_skills: Optional[list[str]] = None,
     company: str = "",
     applied_company_keys: Optional[set[str]] = None,
+    place: str = "",
+    applied_place_keys: Optional[set[str]] = None,
 ) -> tuple[float, str, int, str]:
     # Merge learned lists at score time (do not mutate profile / bake into save).
     include = [
@@ -124,6 +127,14 @@ def score_relevance(
     if has_applied_company and applied_company_bonus:
         score += applied_company_bonus
 
+    # Same numeric bonus as companies (profile.applied_company_bonus); blank place never promoted.
+    place_key = place_alias_key(place or "")
+    has_applied_place = bool(
+        place_key and applied_place_keys and place_key in applied_place_keys
+    )
+    if has_applied_place and applied_company_bonus:
+        score += applied_company_bonus
+
     relevant = 1 if score >= min_score else 0
     category = "relevant" if score >= min_score else "not relevant"
 
@@ -135,6 +146,8 @@ def score_relevance(
         f"easy_apply={has_easy_apply}; easy_apply_bonus={easy_apply_bonus if has_easy_apply else 0}; "
         f"applied_company={has_applied_company}; "
         f"applied_company_bonus={applied_company_bonus if has_applied_company else 0}; "
+        f"applied_place={has_applied_place}; "
+        f"applied_place_bonus={applied_company_bonus if has_applied_place else 0}; "
         f"unwanted_skills={unwanted_hits[:8]}; "
         f"skill_unwanted_penalty={skill_unwanted_penalty if unwanted_hits else 0}"
     )

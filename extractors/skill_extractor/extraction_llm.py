@@ -7,9 +7,14 @@ from spejder.config import AppConfig
 from spejder.llm import LocalLLM
 
 from .extraction_prompt import KNOWN_SKILLS_PROMPT_LIMIT, _build_job_skill_extraction_prompt
-from .filtering import _filter_extracted_skills, _is_candidate_strong, _passes_phrase_quality
+from .filtering import (
+    _filter_extracted_skills,
+    _is_candidate_strong,
+    _passes_phrase_quality,
+)
 from .normalization import _normalize_skill_name
 from .patterns import _get_skill_patterns
+from .post_extract_map import map_post_extract_skills
 from .short_token_gates import _short_token_evidence_ok
 from .utils import (
     _clean_model_output,
@@ -18,6 +23,10 @@ from .utils import (
     _split_skills_from_text,
     _to_items,
 )
+
+# Attribute only: extract path uses map_post_extract_skills. Kept so
+# test_skill_extractor_behavior can patch this name (create=False).
+_ = _filter_extracted_skills
 
 
 def _pattern_hits_cleaned(pattern: str, cleaned_lower: str) -> bool:
@@ -138,8 +147,23 @@ def _extract_job_skills_llm_path(
             seen.add(key)
 
         if selected:
-            filtered_selected = _filter_extracted_skills(
-                selected, profile, db_path, known_keys
+            # ADR-0014: post-extract Hybrid mapper after raw extract.
+            # Known-path gates above stay (exact key, must-appear-in-job-text,
+            # phrase quality, short-token evidence). Catalog remains in prompt.
+            # same_job: already-matched known forms in this extract (mapper also
+            # grows targets from earlier accepts in the same pass).
+            catalog_forms = list(known_by_key.values())
+            same_job_forms = [
+                skill
+                for skill in selected
+                if _normalize_skill_name(skill).lower() in known_keys
+            ]
+            filtered_selected = map_post_extract_skills(
+                selected,
+                catalog=catalog_forms,
+                same_job=same_job_forms,
+                profile=profile,
+                db_path=db_path,
             )
             if filtered_selected:
                 return _format_skills(filtered_selected)
@@ -153,8 +177,13 @@ def _extract_job_skills_llm_path(
             if not _short_token_evidence_ok(key, cleaned):
                 continue
             constrained.append(known_by_key[key])
-        filtered_constrained = _filter_extracted_skills(
-            constrained, profile, db_path, known_keys
+        catalog_forms = list(known_by_key.values())
+        filtered_constrained = map_post_extract_skills(
+            constrained,
+            catalog=catalog_forms,
+            same_job=list(constrained),
+            profile=profile,
+            db_path=db_path,
         )
         if filtered_constrained:
             return _format_skills(filtered_constrained)

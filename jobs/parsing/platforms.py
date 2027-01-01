@@ -33,17 +33,12 @@ def _extract_demant_entries_by_link(html_text: str) -> dict[str, dict[str, str]]
         if not compact:
             continue
 
-        title = compact
-        place = ""
-        match = re.match(r"^(?P<title>.+?)\s*-\s*(?P<place>.+)$", compact)
-        if match:
-            title = (match.group("title") or "").strip()
-            place = (match.group("place") or "").strip()
-
+        # Dash peel is not ingest-sure (ADR-0018): after-dash crumbs stay in the
+        # title; stated place waits for a dedicated field or later page labels.
         by_link[normalized] = {
-            "title": title[:180],
+            "title": compact[:180],
             "company": "Demant Group",
-            "place": place[:180],
+            "place": "",
             "work_type": "Unknown",
             "raw_text": compact[:2500],
             "source": "Demant",

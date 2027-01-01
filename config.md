@@ -3,12 +3,17 @@
 **Purpose:**
 Central configuration schema (`AppConfig`) via Pydantic: type hints, validation, defaults.
 
+**Operator profile seed and field defaults** ([ADR-0017](docs/adr/0017-operator-profile-full-seed-and-field-defaults.md)):
+- **Full package seed** (`default_profile.json`) — operator starting template. Keep-current: seed keys must match the `AppConfig` starting-template schema (every expected key present; no stale keys). This companion note owns documenting that duty.
+- **Code field defaults** — safety net for **missing keys on an existing** profile only. Ordinary load fills gaps from field defaults for runtime; it does **not** re-merge from the seed and does not rewrite the on-disk file.
+- **First write** — any persist/save that creates the operator profile for the first time writes the full seed, then applies that action’s intentional overlays (values that differ from code field defaults; keys that still match field defaults keep the seed). Load with no file may use the seed in memory (via runtime load) and must not create a file. Report HTML alone does not create a profile. Places are database-owned, not in the seed.
+
 **Landing-page harvest (stores / skill lists; not a README schema table):**
-Defaults live in `default_profile.json`; runtime merges `profile.json` over them. Skill lists: `user_skills`, `missing_skills_suggestions`, `unwanted_skills` (**Pass**), `blocked_skills` (hide + teach). Auto-written: `skill_bigram_toxicity_threshold`, `bad_cloud_seeded`. Store / Role / Detail table: [`db.md`](db.md).
+Skill lists: `user_skills`, `missing_skills_suggestions`, `unwanted_skills` (**Pass**), `blocked_skills` (hide + teach). Auto-written: `skill_bigram_toxicity_threshold`, `bad_cloud_seeded`. Store / Role / Detail table: [`db.md`](db.md).
 
 **API:**
 - `AppConfig` — fields such as `include_keywords`, `n_ctx`, `server_port`, …
-- `AppConfig.load(profile_path)` / `AppConfig.save(profile_path)`
+- `AppConfig.load(profile_path)` / `AppConfig.save(profile_path)` — first create on save uses full seed + overlays
 - `SKILL_BIGRAM_THRESHOLD_MARGIN_DEFAULT` (`0.5`)
 - `_drop_legacy_antipattern_fields(data)` — strips deprecated antipattern keys on load
 
@@ -47,6 +52,7 @@ Replaces dictionary profiles. Modules pass `AppConfig`, not `profile.get(...)`.
 
 **Portals:**
 - `itday_portal_sync_enabled` (default true) — Sync / serve-gui / process-inbox fetch IT-DAY listings when true.
+- `state_of_denmark_portal_sync_enabled` (default true) — Same gate for the State of Denmark membership board ([ADR-0016](docs/adr/0016-state-of-denmark-membership-portal.md)); when false that portal is neither fetched nor ingested.
 
 **Dashboard Profile editor:**
 - Editable: every `AppConfig` field except auto-written ones ([`managers/profile_editor.md`](managers/profile_editor.md)).

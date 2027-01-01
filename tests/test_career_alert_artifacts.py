@@ -123,8 +123,8 @@ class Jobs2WebArtifactParityTest(unittest.TestCase):
         entries = extract_job_entries(doc, artifacts=[artifact])
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0]["company"], "Example Corp")
-        self.assertEqual(entries[0]["title"], "Senior Engineer")
-        self.assertEqual(entries[0]["place"], "Reynosa, MEX")
+        self.assertEqual(entries[0]["title"], "Senior Engineer - Reynosa, MEX")
+        self.assertEqual(entries[0]["place"], "")
         self.assertEqual(entries[0]["source"], "Example Corp")
 
     def test_jobs2web_hosts_use_shipped_artifacts_in_extract_job_entries(self):
@@ -515,7 +515,7 @@ class ArtifactSynthTest(unittest.TestCase):
             f'<a href="{href}">{title}</a>' for href, title in anchors
         )
         # One proposed link that the artifact will recover among five.
-        positions = [{"position_link": anchors[0][0], "title": "Role 1"}]
+        positions = [{"position_link": anchors[0][0], "title": "Role 1 - City 1"}]
         payload = {
             "positions": positions,
             "artifact": {

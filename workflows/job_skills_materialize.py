@@ -6,6 +6,7 @@ from spejder.db import get_job_by_id, get_job_scope_flags, get_jobs_for_active_r
 from spejder.extractors.skill_extractor import _get_or_extract_job_skills
 from spejder.jobs.scoring import job_in_active_rescore_scope, rescore_job_by_id
 from spejder.llm import LocalLLM
+from spejder.workflows.job_skills_place import skip_cached_skills_loop_row
 from spejder.workflows.job_text_enrichment import _enrich_raw_text_with_position_page
 from spejder.workflows.progress_eta import (
     SKILLS_STAGE_MESSAGE,
@@ -41,6 +42,7 @@ def materialize_job_skills(
 ) -> tuple[str, str, bool]:
     """Enrich job text, extract skills, persist to job_skills. Returns (skills_text, enriched_raw, skills_changed)."""
     job_id = int(row.get("id", 0) or 0)
+    place_was_empty = "place" in row and not str(row.get("place") or "").strip()
     raw_text = _enrich_raw_text_with_position_page(
         db_path,
         row,
@@ -65,7 +67,7 @@ def materialize_job_skills(
         and job_id
         and runtime_profile is not None
         and job_in_active_rescore_scope(row)
-        and (skills_changed or first_materialize)
+        and (skills_changed or first_materialize or place_was_empty)
     ):
         rescore_job_by_id(db_path, runtime_profile, job_id)
     return skills_text, raw_text, skills_changed
@@ -133,7 +135,7 @@ def materialize_jobs_skills(
         if job_id <= 0:
             continue
         skills = skills_by_job.get(job_id) or []
-        if skip_cached and skills:
+        if skip_cached_skills_loop_row(row, skills, skip_cached):
             continue
         slow_rows.append((row, not skills, False))
 

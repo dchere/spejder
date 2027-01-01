@@ -36,6 +36,14 @@ _PROFILE_LEARNING_EMPTY = ProfileLearningResult(
     suggestions_changed=False,
 )
 
+# Hermetic: SOD defaults on; idle-patch so suites never open Chrome / wait 900s.
+_SOD_PORTAL_IDLE = {
+    "found": 0,
+    "inserted_new": 0,
+    "skipped_existing": 0,
+    "processed": 0,
+}
+
 
 def _insert_job(db_path: str, link: str, title: str = "Engineer") -> int:
     upsert_job(
@@ -288,6 +296,12 @@ class ProcessInboxStaleCleanupOrderTest(unittest.TestCase):
         self.profile_path = os.path.join(self._tmpdir.name, "profile.json")
         with open(self.profile_path, "w", encoding="utf-8") as handle:
             json.dump({}, handle)
+        sod_patch = patch(
+            "spejder.workflows.inbox_workflow.sync_state_of_denmark_portal",
+            return_value=dict(_SOD_PORTAL_IDLE),
+        )
+        sod_patch.start()
+        self.addCleanup(sod_patch.stop)
 
     def tearDown(self):
         self._tmpdir.cleanup()

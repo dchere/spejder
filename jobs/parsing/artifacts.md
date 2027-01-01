@@ -33,7 +33,7 @@
 - Identity: `id`, `version`, `priority` (higher first among artifacts), `enabled`
 - Match: non-empty `host_substrings` and `path_includes` (blank strings stripped; empty/all-blank lists rejected at load); optional `require_path_regex`; optional `anchor_text_equals` (CTA digests — only anchors whose visible text matches, e.g. `["Apply here"]`)
 - Extract: `mode` = `filtered_links` only (`css` removed from the schema until a real implementation exists)
-- Fields opcodes (closed set): `from_anchor` ∈ `jobs2web_middot_or_dash` | `anchor_text_compact` | `ancestor_strong_or_first_line` | `prev_sibling_text`; literal `company` / `source`; max lengths
+- Fields opcodes (closed set): `from_anchor` ∈ `jobs2web_middot_or_dash` | `anchor_text_compact` | `ancestor_strong_or_first_line` | `prev_sibling_text`; literal `company` / `source`; max lengths. `jobs2web_middot_or_dash` stores place from the middot source field only; after-dash text is not ingest place ([ADR-0018](../../docs/adr/0018-stated-place-detection-and-edit.md)).
   - `ancestor_strong_or_first_line`: for CTA-only buttons (iCIMS etc.), walk up to a substantial ancestor and take non-CTA `<strong>`/`<b>`/heading text (joining adjacent fragments) as the title
   - `prev_sibling_text`: when the title sits in a previous sibling cell/paragraph beside the CTA (not in an ancestor heading), take that sibling’s non-CTA text
 - Provenance: `source` ∈ `shipped` | `llm_synth` | `manual` | `heuristic`; optional `created_at`, `model_path` (basename), `parent_eml_hash`

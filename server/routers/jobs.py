@@ -14,8 +14,10 @@ from spejder.db import (
     set_job_hidden,
     set_job_interview_stopped,
     set_job_on_interview,
+    set_job_place,
     set_job_viewed,
 )
+from spejder.db.places import place_for_operator_edit
 from spejder.server.context import ServerRuntime, get_runtime
 
 router = APIRouter()
@@ -63,6 +65,12 @@ class DeleteJobRequest(BaseModel):
 class CleanSkillsRequest(BaseModel):
     job_id: int = 0
     preserve_viewed: bool = False
+
+
+class JobPlaceEditRequest(BaseModel):
+    job_id: int = 0
+    place: str = ""
+    value: str = ""
 
 
 @router.post("/api/feedback")
@@ -176,6 +184,29 @@ def api_job_delete(req: DeleteJobRequest, runtime: ServerRuntime = Depends(get_r
     print(f"API: Deleted job_id={req.job_id}")
     runtime.queue_dashboard_rebuild(reason=f"job {req.job_id} deleted")
     return {"ok": True, "job_id": req.job_id}
+
+
+@router.post("/api/job/place")
+def api_job_place(req: JobPlaceEditRequest, runtime: ServerRuntime = Depends(get_runtime)):
+    typed = (req.place or req.value or "").strip()
+    if req.job_id <= 0:
+        return JSONResponse(
+            status_code=400,
+            content={"ok": False, "error": "job_id must be a positive integer"},
+        )
+    if not typed:
+        return JSONResponse(
+            status_code=400,
+            content={"ok": False, "error": "place is required"},
+        )
+    stored = place_for_operator_edit(runtime.db_path, typed)
+    if not set_job_place(runtime.db_path, req.job_id, stored):
+        return JSONResponse(
+            status_code=404,
+            content={"ok": False, "error": "job not found"},
+        )
+    runtime.queue_dashboard_rebuild(reason=f"job {req.job_id} place edited")
+    return {"ok": True, "job_id": req.job_id, "place": stored}
 
 
 @router.post("/api/job/clean-skills")

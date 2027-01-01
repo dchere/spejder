@@ -10,6 +10,7 @@ from spejder.db.deduplication_utils import (
     _merge_raw_text,
     _normalize_company_key,
     _normalize_title_key,
+    _place_unknown,
     _position_dedupe_key,
 )
 
@@ -36,20 +37,33 @@ def merge_duplicate_positions(db_path: str) -> dict[str, int]:
     from spejder.db.queries_signals import get_all_jobs_for_dedupe
 
     from spejder.db.companies import resolve_company
+    from spejder.db.places import ensure_places_from_jobs, resolve_place
 
+    ensure_places_from_jobs(db_path)
     rows = get_all_jobs_for_dedupe(db_path)
     by_key: dict[str, list[dict]] = {}
     company_key_cache: dict[str, str] = {}
+    place_key_cache: dict[str, str] = {}
     for row in rows:
         item = _row_to_dedupe_item(row)
         company = item["company"]
         if company not in company_key_cache:
             company_key_cache[company] = resolve_company(db_path, company).dedupe_key
+        place = item["place"]
+        if _place_unknown(place):
+            continue
+        if place not in place_key_cache:
+            place_ref = resolve_place(db_path, place)
+            if place_ref.catalogued and place_ref.id is not None:
+                place_key_cache[place] = f"id:{place_ref.id}"
+            else:
+                place_key_cache[place] = place_ref.dedupe_key
         key = _position_dedupe_key(
             company,
             item["title"],
             item["place"],
             company_key=company_key_cache[company],
+            place_key=place_key_cache[place],
         )
         if not key:
             continue

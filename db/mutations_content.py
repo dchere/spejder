@@ -29,15 +29,21 @@ def set_job_description(db_path: str, job_id: int, description: str):
         conn.close()
 
 
-def set_job_place(db_path: str, job_id: int, place: str):
+def set_job_place(db_path: str, job_id: int, place: str) -> bool:
+    """Write stored place only. Does not change company or title."""
     conn = _connect(db_path)
     try:
         cur = conn.cursor()
         cur.execute(
             "UPDATE jobs SET place=?, updated_at=? WHERE id=?",
-            (str(place or "").strip(), datetime.now(timezone.utc).isoformat(), job_id),
+            (
+                str(place or "").strip(),
+                datetime.now(timezone.utc).isoformat(),
+                int(job_id),
+            ),
         )
         conn.commit()
+        return cur.rowcount > 0
     finally:
         conn.close()
 

@@ -14,13 +14,7 @@ from .utils import (
     looks_like_jobindex_company_name,
     looks_like_jobindex_job_title,
     looks_like_jobindex_place,
-    merge_jobindex_place,
-    peel_jobindex_dash_place,
-    peel_jobindex_i_city_trailing_district,
-    peel_jobindex_trailing_place,
     pick_jobindex_title,
-    split_jobindex_trailing_postcode,
-    split_title_trailing_i_place,
     strip_jobindex_company_prefix,
     strip_title_overlap_from_place,
 )
@@ -164,6 +158,8 @@ def _extract_jobindex_entries_by_link(html_text: str) -> dict[str, dict[str, str
             company=company,
             listing_place_hint=listing_place_hint,
         )
+        # Listing card place (before ``N min``) is a source place field.
+        # Title ``i City``, dash peels, and after-dash crumbs are not ingest-sure.
         place = ""
         if listing_place_hint and listing_place_hint.casefold() != title.casefold():
             place = listing_place_hint[:180]
@@ -177,12 +173,6 @@ def _extract_jobindex_entries_by_link(html_text: str) -> dict[str, dict[str, str
                     break
         if place and title:
             place = strip_title_overlap_from_place(title, place)
-        if not place and title:
-            _, dash_place = peel_jobindex_dash_place(title)
-            if dash_place and not (
-                company and dash_place.casefold() == company.casefold()
-            ):
-                place = dash_place
         if place and company and place.casefold() == company.casefold():
             place = ""
 
@@ -215,21 +205,6 @@ def _extract_jobindex_entries_by_link(html_text: str) -> dict[str, dict[str, str
                 )
             if m_compact_title:
                 title = (m_compact_title.group("title") or "").strip(" -|:")
-                title, compact_place = split_jobindex_trailing_postcode(title)
-                if not compact_place:
-                    peeled_title, peeled_place = peel_jobindex_trailing_place(title)
-                    if peeled_place:
-                        title = peeled_title
-                        compact_place = peeled_place
-                if not compact_place:
-                    peeled_title, peeled_place = peel_jobindex_i_city_trailing_district(
-                        title
-                    )
-                    if peeled_place:
-                        title = peeled_title
-                        compact_place = peeled_place
-                if compact_place:
-                    place = merge_jobindex_place(title, compact_place)
 
         if title:
             if not place:
@@ -243,30 +218,6 @@ def _extract_jobindex_entries_by_link(html_text: str) -> dict[str, dict[str, str
                         m_place.group(1).strip(" -|:")[:180],
                         company,
                     )
-            place = merge_jobindex_place(title, place)
-            if not place:
-                _, split_place = split_title_trailing_i_place(title)
-                if (
-                    split_place
-                    and company
-                    and split_place.casefold() == company.casefold()
-                ):
-                    split_place = ""
-                place = merge_jobindex_place(title, split_place)
-            if place and company and place.casefold() == company.casefold():
-                place = ""
-            if not place:
-                peeled_title, peeled_place = peel_jobindex_trailing_place(title)
-                if peeled_place:
-                    title = peeled_title
-                    place = peeled_place
-            if not place:
-                peeled_title, peeled_district = peel_jobindex_i_city_trailing_district(
-                    title
-                )
-                if peeled_district:
-                    title = peeled_title
-                    place = merge_jobindex_place(title, peeled_district)
             if place:
                 place = strip_title_overlap_from_place(title, place)
                 if company:

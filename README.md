@@ -39,9 +39,9 @@ Open `http://127.0.0.1:8765/report.html`. If the package is nested inside a larg
 
 ## Dashboard
 
-One screen of tabs and a toolbar. Tabs: Relevant, Not relevant, Applied, Interview, Stopped, Skills, Companies, Edited today, plus Portrait and Profile. Toolbar: Portrait, Regenerate report, Profile, Sync inbox, Enough for today.
+One screen of tabs and a toolbar. Tabs: Relevant, Not relevant, Applied, Interview, Stopped, Skills, Companies, Places, Edited today, plus Portrait and Profile. Toolbar: Portrait, Regenerate report, Profile, Sync inbox, Enough for today.
 
-Triage is Relevant / Not relevant for unviewed jobs. Apply is Applied / Interview / Stopped. Skills is the Skills tab (Have / Want / Pass, Block / Delete, Sync from CV). Companies is the Companies tab (catalog list and company pages).
+Triage is Relevant / Not relevant for unviewed jobs. Apply is Applied / Interview / Stopped. Skills is the Skills tab (Have / Want / Pass, Block / Delete, Sync from CV). Companies is the Companies tab (catalog list and company pages). Places is the Places tab (organic place catalog and place pages).
 
 Dashboard internals: [dashboard notes](workflows/dashboard.md).
 

@@ -82,6 +82,8 @@ def _minimal_dashboard_context():
         "len_stopped_items": 0,
         "len_skills_items": 0,
         "len_companies_items": 0,
+        "len_places_items": 0,
+        "places_table_html": '<p class="empty">No places found.</p>',
         "relevant_cards": "",
         "not_relevant_cards": "",
         "viewed_today_cards": "",

@@ -163,21 +163,32 @@ def _canonicalize_title_for_dedupe(title: str, place: str = "") -> str:
     return text
 
 
+def _normalize_place_identity_key(place: str) -> str:
+    return _normalize_title_key(_fold_danish_chars(place or ""))
+
+
 def _position_dedupe_key(
     company: str,
     title: str,
     place: str = "",
     *,
     company_key: Optional[str] = None,
+    place_key: Optional[str] = None,
 ) -> str:
     if company_key is None:
         company_key = _normalize_company_key(_canonicalize_company_for_dedupe(company))
     else:
         company_key = str(company_key or "")
     title_key = _normalize_title_key(_canonicalize_title_for_dedupe(title, place))
-    if not company_key or not title_key:
+    if _place_unknown(place):
         return ""
-    return f"{company_key}|{title_key}"
+    if place_key is None:
+        place_identity = _normalize_place_identity_key(place)
+    else:
+        place_identity = str(place_key or "")
+    if not company_key or not title_key or not place_identity:
+        return ""
+    return f"{company_key}|{title_key}|{place_identity}"
 
 
 def _cross_source_dedupe_key(

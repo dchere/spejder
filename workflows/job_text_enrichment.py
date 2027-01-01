@@ -1,7 +1,6 @@
 from typing import Optional
 
 from spejder.config import AppConfig
-from spejder.jobs.parsing.utils import split_title_trailing_i_place
 from spejder.llm import LocalLLM
 from spejder.managers.language_manager import (
     get_title_english_for_row as _get_title_english_for_row,
@@ -11,9 +10,10 @@ from spejder.managers.language_manager import (
 )
 from spejder.parsers.web_parser import (
     _append_page_context_to_raw_text,
-    _extract_place_from_page_text,
     _get_position_page_context,
+    _get_position_page_fetched_text,
 )
+from spejder.workflows.stated_place import resolve_place_after_stated_miss
 from spejder.workflows.text_prepend import _prepend_summary_to_raw_text, _prepend_title_to_raw_text
 
 # Prefer scraped page over listing raw when the page alone is substantial.
@@ -21,22 +21,29 @@ PAGE_SUBSTANTIAL_MIN_CHARS = 800
 
 
 def _resolve_title_and_place(title: str, place: str) -> tuple[str, str]:
-    title_clean = str(title or "").strip()
-    place_clean = str(place or "").strip()
-    if place_clean and place_clean.lower() != "unknown":
-        return title_clean, place_clean
+    """Shown title/place follow stored fields; do not guess place from the title."""
+    return str(title or "").strip(), str(place or "").strip()
 
-    if " - " in title_clean:
-        maybe_title, maybe_place = title_clean.rsplit(" - ", 1)
-        maybe_title = maybe_title.strip()
-        maybe_place = maybe_place.strip()
-        if maybe_title and maybe_place:
-            return maybe_title, maybe_place
 
-    parsed_title, parsed_place = split_title_trailing_i_place(title_clean)
-    if parsed_place:
-        return title_clean, parsed_place
-    return title_clean, place_clean
+def _page_text_for_place_resolution(
+    link: str,
+    page_context: str,
+    *,
+    page_context_cache: Optional[dict] = None,
+    runtime_profile: Optional[AppConfig] = None,
+) -> str:
+    """Fetched page labels for stated-place capture, before translation.
+
+    Skills and descriptions keep ``page_context`` (translated). A production
+    context fill stores the original scrape beside the translated cache entry.
+    """
+    fetched = ""
+    cache_filled = page_context_cache is not None and link in page_context_cache
+    if cache_filled or (page_context_cache is None and runtime_profile is not None):
+        fetched = _get_position_page_fetched_text(
+            link, page_context_cache=page_context_cache
+        )
+    return (fetched or "").strip() or (page_context or "").strip()
 
 
 def _normalize_collapse(text: str) -> str:
@@ -96,15 +103,35 @@ def _enrich_raw_text_with_position_page(
             runtime_profile=runtime_profile,
             page_context_cache=page_context_cache,
         )
-        place_hint = _extract_place_from_page_text(link, page_context)
         existing_place = str(row.get("place", "") or "").strip()
-        if place_hint and (not existing_place or existing_place.lower() == "unknown"):
-            row["place"] = place_hint
-            job_id = int(row.get("id", 0) or 0)
-            if job_id:
-                from spejder.db import set_job_place
+        if existing_place.lower() != "unknown":
+            page_for_place = _page_text_for_place_resolution(
+                link,
+                page_context,
+                page_context_cache=page_context_cache,
+                runtime_profile=runtime_profile,
+            )
+            available_text = " ".join(
+                part
+                for part in ((raw or "").strip(), page_for_place)
+                if part
+            )
+            # After page fetch, stated labels may sit in page or listing raw.
+            stated_haystack = available_text if page_for_place else ""
+            resolved = resolve_place_after_stated_miss(
+                db_path,
+                stored_place=existing_place,
+                page_text=stated_haystack,
+                raw_text=raw,
+                position_link=link,
+            )
+            if resolved:
+                row["place"] = resolved
+                job_id = int(row.get("id", 0) or 0)
+                if job_id:
+                    from spejder.db import set_job_place
 
-                set_job_place(db_path, job_id, place_hint)
+                    set_job_place(db_path, job_id, resolved)
 
     page_clean = (page_context or "").strip()
     use_prefer_page = (
